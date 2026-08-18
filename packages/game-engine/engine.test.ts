@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import { GameError, act, addPlayer, borrowChips, createRoomState, endRoom, evaluateBest, leaveTable, returnToTable, startHand, startNewTable, toPlayerView } from "./index";
+
+function roomWithPlayers(count = 2) {
+  let state = createRoomState({ id: "room-1", code: "ABC123", ownerId: "p1", ownerName: "房主" });
+  for (let index = 2; index <= count; index += 1) {
+    state = addPlayer(state, { id: `p${index}`, name: `玩家${index}` }).state;
+  }
+  return state;
+}
+
+describe("牌型", () => {
+  it("识别 A2345 为五高顺", () => {
+    const hand = evaluateBest(["As", "2d", "3c", "4h", "5s", "Kd", "Qc"]);
+    expect(hand.label).toBe("顺子");
+    expect(hand.score).toEqual([4, 5]);
+  });
+
+  it("识别皇家同花顺", () => {
+    expect(evaluateBest(["As", "Ks", "Qs", "Js", "Ts", "2d", "3c"]).label).toBe("皇家同花顺");
+  });
+});
+
+describe("借一手", () => {
+  it("首次坐下自动获得并借入 200", () => {
+    const state = roomWithPlayers(2);
+    expect(state.players[1]).toMatchObject({ stack: 200, borrowed: 200, borrowCount: 1 });
+  });
+
+  it("未参与手牌时立即到账", () => {
+    const result = borrowChips(roomWithPlayers(2), "p2", "cmd-1");
+    expect(result.state.players[1]).toMatchObject({ stack: 400, borrowed: 400, borrowCount: 2, pendingBorrow: 0 });
+  });
+
+  it("参与手牌时排队到本手结束", () => {
+    const started = startHand(roomWithPlayers(2), "p1").state;
+    const result = borrowChips(started, "p2", "cmd-2");
+    expect(result.state.players[1]).toMatchObject({ borrowed: 200, borrowCount: 1, pendingBorrow: 200 });
+  });
+
+  it("排队借码在本手结束后自动到账", () => {
+    let state = startHand(roomWithPlayers(2), "p1").state;
+    state = borrowChips(state, "p1", "cmd-pending").state;
+    state = act(state, "p1", { type: "fold" }).state;
+    expect(state.hand).toBeNull();
+    expect(state.players[0]).toMatchObject({ stack: 399, borrowed: 400, borrowCount: 2, pendingBorrow: 0 });
+  });
+
+  it("开新桌重置为每人借入 200", () => {
+    const borrowed = borrowChips(roomWithPlayers(3), "p2", "cmd-3").state;
+    const next = startNewTable(borrowed, "p1").state;
+    expect(next.players.every((player) => player.stack === 200 && player.borrowed === 200 && player.borrowCount === 1)).toBe(true);
+  });
+});
+
+describe("牌局", () => {
+  it("拒绝重复的内部玩家 ID", () => {
+    const state = roomWithPlayers(2);
+    expect(() => addPlayer(state, { id: "p1", name: "另一个人" })).toThrowError(/玩家 ID 已存在/);
+  });
+
+  it("拒绝房间内重复昵称并统一全角半角比较", () => {
+    const state = roomWithPlayers(2);
+    expect(() => addPlayer(state, { id: "p3", name: "玩家２" })).toThrowError(/昵称已有人使用/);
+  });
+
+  it("允许 12 人入座并拒绝第 13 人", () => {
+    const state = roomWithPlayers(12);
+    expect(state.players).toHaveLength(12);
+    expect(() => addPlayer(state, { id: "p13", name: "玩家13" })).toThrowError(GameError);
+  });
+
+  it("单挑时庄家下小盲并先行动", () => {
+    const state = startHand(roomWithPlayers(2), "p1").state;
+    expect(state.hand?.dealerSeat).toBe(0);
+    expect(state.hand?.smallBlindSeat).toBe(0);
+    expect(state.hand?.bigBlindSeat).toBe(1);
+    expect(state.hand?.actionSeat).toBe(0);
+  });
+
+  it("所有人弃牌后把底池发给最后一人", () => {
+    let state = startHand(roomWithPlayers(3), "p1").state;
+    const firstId = state.players.find((player) => player.seat === state.hand?.actionSeat)!.id;
+    state = act(state, firstId, { type: "fold" }).state;
+    const secondId = state.players.find((player) => player.seat === state.hand?.actionSeat)!.id;
+    state = act(state, secondId, { type: "fold" }).state;
+    expect(state.hand).toBeNull();
+    expect(state.players.reduce((sum, player) => sum + player.stack, 0)).toBe(600);
+  });
+
+  it("拒绝低于最小额度的非全下加注", () => {
+    const state = startHand(roomWithPlayers(2), "p1").state;
+    expect(() => act(state, "p1", { type: "raiseTo", amount: 3 })).toThrowError(/最小应加到 4/);
+  });
+
+  it("只向本人公开底牌，并从客户端状态中移除牌堆", () => {
+    const state = startHand(roomWithPlayers(3), "p1").state;
+    const view = toPlayerView(state, "p1");
+    expect(view.hand).not.toHaveProperty("deck");
+    expect(view.hand?.players.find((player) => player.playerId === "p1")?.holeCards).toHaveLength(2);
+    expect(view.hand?.players.filter((player) => player.playerId !== "p1").every((player) => player.holeCards === null)).toBe(true);
+  });
+
+  it("摊牌后保留公共牌，只公开赢家和查看者自己的手牌", () => {
+    let state = startHand(roomWithPlayers(2), "p1").state;
+    if (!state.hand) throw new Error("hand missing");
+    state.hand.street = "river";
+    state.hand.board = ["2c", "3d", "4h", "7s", "9c"];
+    state.hand.players[0].holeCards = ["As", "Ah"];
+    state.hand.players[1].holeCards = ["Ks", "Kh"];
+    state.hand.currentBet = 0;
+    state.hand.actionSeat = state.players[0].seat;
+    state.hand.pendingAction = ["p1", "p2"];
+    state.hand.actedSinceFullRaise = [];
+    state = act(state, "p1", { type: "check" }).state;
+    state = act(state, "p2", { type: "check" }).state;
+
+    expect(state.hand).toBeNull();
+    expect(state.lastResult?.board).toEqual(["2c", "3d", "4h", "7s", "9c"]);
+    const winnerView = toPlayerView(state, "p1");
+    const loserView = toPlayerView(state, "p2");
+    expect(winnerView.lastResult?.players.find((player) => player.playerId === "p2")?.holeCards).toBeNull();
+    expect(loserView.lastResult?.players.find((player) => player.playerId === "p1")?.holeCards).toEqual(["As", "Ah"]);
+    expect(loserView.lastResult?.players.find((player) => player.playerId === "p2")?.holeCards).toEqual(["Ks", "Kh"]);
+  });
+
+  it("未摊牌结束时不向其他人公开赢家或弃牌者手牌", () => {
+    let state = startHand(roomWithPlayers(2), "p1").state;
+    state = act(state, "p1", { type: "fold" }).state;
+    expect(state.lastResult?.showdown).toBe(false);
+    const winnerView = toPlayerView(state, "p2");
+    expect(winnerView.lastResult?.players.find((player) => player.playerId === "p1")?.holeCards).toBeNull();
+  });
+
+  it("房间中途结束时退回本手投入并取消待到账借码", () => {
+    let state = startHand(roomWithPlayers(2), "p1").state;
+    state = borrowChips(state, "p1", "pending-before-end").state;
+    state = endRoom(state).state;
+    expect(state.status).toBe("ended");
+    expect(state.hand).toBeNull();
+    expect(state.players.reduce((sum, player) => sum + player.stack, 0)).toBe(400);
+    expect(state.players.every((player) => player.pendingBorrow === 0)).toBe(true);
+  });
+  it("离桌后保留身份、筹码和借码账目，回桌时完整继承", () => {
+    let state = borrowChips(roomWithPlayers(2), "p2", "cmd-before-leave").state;
+    state = leaveTable(state, "p2").state;
+    expect(state.players[1]).toMatchObject({ id: "p2", stack: 400, borrowed: 400, borrowCount: 2, sittingOut: true, connected: false });
+    state = returnToTable(state, "p2").state;
+    expect(state.players[1]).toMatchObject({ id: "p2", stack: 400, borrowed: 400, borrowCount: 2, sittingOut: false, connected: true });
+  });
+
+  it("手牌中离桌会自动弃牌且不会卡住牌局", () => {
+    let state = startHand(roomWithPlayers(2), "p1").state;
+    state = leaveTable(state, "p1").state;
+    expect(state.hand).toBeNull();
+    expect(state.players[0].sittingOut).toBe(true);
+    expect(state.players.reduce((sum, player) => sum + player.stack, 0)).toBe(400);
+  });
+});

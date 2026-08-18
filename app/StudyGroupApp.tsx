@@ -1,0 +1,522 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import type { Card as CardValue, PlayerView, RoomResult } from "../packages/game-engine";
+
+interface Credentials {
+  code: string;
+  playerId: string;
+  token: string;
+}
+
+type ConnectionState = "connecting" | "online" | "offline";
+
+const suitMap = {
+  c: { symbol: "♣", className: "black" },
+  d: { symbol: "♦", className: "red" },
+  h: { symbol: "♥", className: "red" },
+  s: { symbol: "♠", className: "black" },
+} as const;
+
+function sessionKey(code: string) {
+  return `study-group:${code}`;
+}
+
+function legacySessionKey(code: string) {
+  return `${atob("ZnJpZW5kcy1wb2tlcg==")}:${code}`;
+}
+
+function makeCommandId() {
+  return crypto.randomUUID();
+}
+
+function PlayingCard({ value, small = false, hidden = false }: { value?: CardValue; small?: boolean; hidden?: boolean }) {
+  if (hidden || !value) return <span className={`playing-card card-back ${small ? "small" : ""}`} aria-label="未公开的牌" />;
+  const suit = suitMap[value[1] as keyof typeof suitMap];
+  const displayRank = value[0] === "T" ? "10" : value[0];
+  return (
+    <span className={`playing-card ${suit.className} ${small ? "small" : ""}`} aria-label={`${displayRank}${suit.symbol}`}>
+      <span className="card-rank">{displayRank}</span>
+      <span className="card-suit">{suit.symbol}</span>
+    </span>
+  );
+}
+
+interface ServiceStatus {
+  active: { startedAt: string } | null;
+  history: RoomResult[];
+}
+
+function formatTime(value: string) {
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  }).format(new Date(value));
+}
+
+function RoomHistory({ history }: { history: RoomResult[] }) {
+  return (
+    <section className="room-history">
+      <div className="history-heading"><div><span>RECENT SESSIONS</span><h2>最近五次研讨结果</h2></div><p>仅保留在本次服务批次内</p></div>
+      {history.length === 0 ? <div className="history-empty">本次服务还没有已结束的研讨记录</div> : (
+        <div className="history-list">
+          {history.map((room) => (
+            <details className="history-card" key={`${room.code}-${room.endedAt}`}>
+              <summary>
+                <strong>{room.code}</strong>
+                <span>{formatTime(room.startedAt)} — {formatTime(room.endedAt)}</span>
+                <em>{room.players.length} 位组员</em>
+                <b>查看盈亏</b>
+              </summary>
+              <div className="history-players">
+                {room.players.map((player) => (
+                  <div key={player.playerId}>
+                    <span>{player.name}<small>借入 {player.borrowed} · 剩余 {player.finalStack}</small></span>
+                    <strong className={player.net > 0 ? "positive" : player.net < 0 ? "negative" : "zero"}>{player.net > 0 ? "+" : ""}{player.net}</strong>
+                  </div>
+                ))}
+              </div>
+              <p>{room.endReason === "owner_left" ? "房主主动退出，研讨结束" : "房主离线超过两分钟，研讨结束"}</p>
+            </details>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }: { initialCode: string; resumeCredentials: Credentials | null; serviceStatus: ServiceStatus; onConnected: (credentials: Credentials) => void }) {
+  const [name, setName] = useState("");
+  const [code, setCode] = useState(initialCode);
+  const [mode, setMode] = useState<"create" | "join">(initialCode ? "join" : "create");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    if (!name.trim()) return setError("先给自己起个昵称吧");
+    if (mode === "join" && code.trim().length !== 6) return setError("小组码是 6 位字符");
+    setBusy(true);
+    try {
+      const endpoint = mode === "create" ? "/api/rooms" : `/api/rooms/${code.trim().toUpperCase()}`;
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      const payload = await response.json() as Credentials & { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "暂时无法进入房间");
+      localStorage.setItem(sessionKey(payload.code), JSON.stringify(payload));
+      window.history.replaceState({}, "", `/?room=${payload.code}`);
+      onConnected(payload);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "网络出了点问题，请再试一次");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="landing-shell">
+      <div className="landing-glow glow-one" />
+      <div className="landing-glow glow-two" />
+      <header className="landing-nav">
+        <div className="wordmark"><span className="wordmark-chip">Σ</span> 博弈论学术研讨会</div>
+        <span className="free-pill"><span /> 研究积分 · 小组内部使用</span>
+      </header>
+
+      <section className="landing-grid">
+        <div className="hero-copy">
+          <p className="eyebrow">GAME THEORY STUDY GROUP</p>
+          <h1>把策略推演搬到线上，<br /><em>和组员一起研讨。</em></h1>
+          <p className="hero-lead">不用下载，不用注册。建立学习小组，把六位小组码发给成员，最多十二人随时参与。</p>
+          <div className="feature-row">
+            <div><strong>200</strong><span>首次获得研究积分</span></div>
+            <div><strong>12</strong><span>最多同时参与</span></div>
+            <div><strong>0</strong><span>无现金属性</span></div>
+          </div>
+        </div>
+
+        <form className="entry-card" onSubmit={submit}>
+          <div className="entry-tabs" role="tablist" aria-label="进入方式">
+            <button type="button" className={mode === "create" ? "active" : ""} onClick={() => setMode("create")}>创建小组</button>
+            <button type="button" className={mode === "join" ? "active" : ""} onClick={() => setMode("join")}>加入小组</button>
+          </div>
+          {mode === "join" && resumeCredentials && (
+            <div className="resume-room-card">
+              <div><strong>找到你在 {resumeCredentials.code} 的原身份</strong><span>返回后会继承原来的筹码和借码账目</span></div>
+              <button type="button" onClick={() => {
+                window.history.replaceState({}, "", `/?room=${resumeCredentials.code}`);
+                onConnected(resumeCredentials);
+              }}>返回小组</button>
+            </div>
+          )}
+          {mode === "create" && serviceStatus.active && <div className="active-room-notice"><strong>当前已有学习小组进行中</strong><span>暂时不能创建新的小组；拿到小组码的成员仍可正常加入。</span></div>}
+          <div className="entry-heading">
+            <span className="mini-cards"><i>Σ</i><i>Δ</i></span>
+            <div><h2>{mode === "create" ? "谁来主持本次研讨？" : "学习小组给你留了位置"}</h2><p>{mode === "create" ? "填个昵称，十秒建立小组" : "输入组员发来的小组码"}</p></div>
+          </div>
+          <label>
+            <span>你的昵称</span>
+            <input value={name} onChange={(event) => setName(event.target.value.slice(0, 16))} placeholder="例如：老王" autoComplete="nickname" />
+          </label>
+          {mode === "join" && (
+            <label>
+              <span>六位小组码</span>
+              <input className="code-input" value={code} onChange={(event) => setCode(event.target.value.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 6))} placeholder="ABC123" autoCapitalize="characters" />
+            </label>
+          )}
+          {error && <p className="form-error">{error}</p>}
+          <button className="primary-entry" disabled={busy || (mode === "create" && Boolean(serviceStatus.active))}>{busy ? "正在连接…" : mode === "create" ? "创建学习小组" : "加入学习小组"}<span>→</span></button>
+          <p className="privacy-note">🔒 小组默认不公开，只有拿到小组码的人能加入</p>
+        </form>
+      </section>
+      <RoomHistory history={serviceStatus.history} />
+      <footer className="landing-footer">仅供博弈论策略研究与积分记录 · 积分无现金价值</footer>
+    </main>
+  );
+}
+
+function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string; send: (message: Record<string, unknown>) => void }) {
+  const displayedPlayers = state.hand?.players ?? state.lastResult?.players ?? [];
+  const handPlayers = new Map(displayedPlayers.map((player) => [player.playerId, player]));
+  const displayedBoard = state.hand?.board ?? state.lastResult?.board ?? [];
+  const pot = state.hand
+    ? state.hand.players.reduce((sum, player) => sum + player.totalBet, 0)
+    : state.lastResult?.pots.reduce((sum, result) => sum + result.amount, 0) ?? 0;
+  const dealerSeat = state.hand?.dealerSeat ?? state.lastResult?.dealerSeat;
+  const smallBlindSeat = state.hand?.smallBlindSeat ?? state.lastResult?.smallBlindSeat;
+  const bigBlindSeat = state.hand?.bigBlindSeat ?? state.lastResult?.bigBlindSeat;
+  const me = state.players.find((player) => player.id === meId);
+  const meHand = state.hand?.players.find((player) => player.playerId === meId);
+  const isMyTurn = Boolean(me && state.hand?.actionSeat === me.seat);
+  const toCall = meHand && state.hand ? Math.max(0, state.hand.currentBet - meHand.streetBet) : 0;
+  const minimumRaise = state.hand ? state.hand.currentBet + state.hand.minRaise : 0;
+  const maximumRaise = me && meHand ? me.stack + meHand.streetBet : 0;
+  const [raiseAmount, setRaiseAmount] = useState(String(minimumRaise));
+  const raiseValue = Number(raiseAmount);
+  const currentBet = state.hand?.currentBet ?? 0;
+  const minimumAllowedRaise = Math.min(minimumRaise, maximumRaise);
+  const raiseIsValid = raiseAmount !== ""
+    && Number.isInteger(raiseValue)
+    && raiseValue > currentBet
+    && raiseValue <= maximumRaise
+    && (raiseValue >= minimumRaise || raiseValue === maximumRaise);
+
+  useEffect(() => {
+    setRaiseAmount(String(Math.min(maximumRaise, Math.max(minimumRaise, 1))));
+  }, [minimumRaise, maximumRaise]);
+
+  function normalizeRaiseInput() {
+    if (maximumRaise <= currentBet) return;
+    let next = Number(raiseAmount);
+    if (!Number.isFinite(next)) next = minimumAllowedRaise;
+    next = Math.min(maximumRaise, Math.max(currentBet + 1, Math.trunc(next)));
+    if (next < minimumRaise && next !== maximumRaise) next = minimumAllowedRaise;
+    setRaiseAmount(String(next));
+  }
+
+  return (
+    <div className="table-column">
+      <div className="table-scroll">
+        <div className="study-stage">
+          <div className="felt-table">
+            <div className="felt-ring" />
+            <div className="table-center">
+              <span className="table-mark">研讨会</span>
+              <div className="pot-label"><span>底池</span><strong>{pot}</strong></div>
+              <div className="community-cards">
+                {Array.from({ length: 5 }, (_, index) => displayedBoard[index]
+                  ? <PlayingCard key={index} value={displayedBoard[index]} />
+                  : <span key={index} className="card-slot" />)}
+              </div>
+              {state.lastResult && !state.hand && <p className="last-result">{state.lastResult.summary}</p>}
+            </div>
+
+            {state.players.filter((player) => !player.sittingOut || handPlayers.has(player.id)).map((player) => {
+              const angle = ((player.seat / 12) * Math.PI * 2) + (Math.PI / 2);
+              const x = 50 + Math.cos(angle) * 43;
+              const y = 50 + Math.sin(angle) * 44;
+              const handPlayer = handPlayers.get(player.id);
+              const isActing = state.hand?.actionSeat === player.seat;
+              const style = { "--seat-x": `${x}%`, "--seat-y": `${y}%` } as CSSProperties;
+              return (
+                <div key={player.id} className={`player-seat ${player.id === meId ? "is-me" : ""} ${isActing ? "is-acting" : ""} ${handPlayer?.folded ? "is-folded" : ""} ${handPlayer && "winner" in handPlayer && handPlayer.winner ? "is-winner" : ""}`} style={style}>
+                  <div className="hole-cards">
+                    {handPlayer && (handPlayer.holeCards
+                      ? handPlayer.holeCards.map((card, index) => <PlayingCard key={index} value={card} small />)
+                      : <><PlayingCard small hidden /><PlayingCard small hidden /></>)}
+                  </div>
+                  <div className="player-pod">
+                    <span className={`presence ${player.connected ? "online" : ""}`} />
+                    <div className="player-name">{player.name}{player.id === meId && <small>你</small>}</div>
+                    <strong>{player.stack}</strong>
+                    {player.pendingBorrow > 0 && <em>+{player.pendingBorrow} 待到账</em>}
+                    {handPlayer && "winner" in handPlayer && handPlayer.winner && <em className="winner-label">赢家</em>}
+                    {player.seat === dealerSeat && <b className="position-badge dealer">滴勒</b>}
+                    {player.seat === smallBlindSeat && <b className="position-badge blind">小瞎</b>}
+                    {player.seat === bigBlindSeat && <b className="position-badge blind big">大瞎</b>}
+                  </div>
+                  {handPlayer && "streetBet" in handPlayer && handPlayer.streetBet > 0 && <div className="seat-bet">{handPlayer.streetBet}</div>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <div className="action-dock">
+        <div className="turn-message">
+          {state.hand ? (isMyTurn ? <><span className="pulse-dot" />轮到你了</> : `等待 ${state.players.find((player) => player.seat === state.hand?.actionSeat)?.name ?? "其他玩家"} 操作`) : "等待房主开始下一手"}
+        </div>
+        {isMyTurn ? (
+          <div className="action-buttons">
+            <button className="action secondary" onClick={() => send({ type: "fold" })}>弃牌</button>
+            <button className="action light" onClick={() => send({ type: toCall === 0 ? "check" : "call" })}>{toCall === 0 ? "过牌" : `跟注 ${Math.min(toCall, me?.stack ?? 0)}`}</button>
+            <div className="raise-control">
+              <label>
+                <span>加注到</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  step={1}
+                  min={minimumAllowedRaise}
+                  max={maximumRaise}
+                  value={raiseAmount}
+                  aria-invalid={!raiseIsValid}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    if (!/^\d*$/.test(raw)) return;
+                    if (raw === "") return setRaiseAmount("");
+                    setRaiseAmount(String(Math.min(Number(raw), maximumRaise)));
+                  }}
+                  onBlur={normalizeRaiseInput}
+                />
+                <small>{maximumRaise > currentBet ? `可加到 ${minimumAllowedRaise}–${maximumRaise}` : "筹码不足，无法加注"}</small>
+              </label>
+              <button className="action gold" disabled={!raiseIsValid} onClick={() => send({ type: "raise_to", amount: raiseValue })}>加到 {raiseIsValid ? raiseValue : "—"}</button>
+            </div>
+          </div>
+        ) : <div className="action-placeholder">{state.lastResult && !state.hand ? "上一手结果已保留，等待房主开始下一手" : meHand?.folded ? "本轮已退出，休息一下" : "操作会在轮到你时出现"}</div>}
+      </div>
+    </div>
+  );
+}
+
+function Ledger({ state }: { state: PlayerView }) {
+  const handMap = new Map(state.hand?.players.map((player) => [player.playerId, player]) ?? []);
+  return (
+    <section className="ledger-card">
+      <div className="panel-heading"><div><span>本桌记账</span><h2>第 {state.tableNumber} 桌</h2></div><small>每手结算后更新</small></div>
+      <div className="ledger-head"><span>玩家</span><span>借入</span><span>暂计输赢</span></div>
+      <div className="ledger-list">
+        {[...state.players].sort((a, b) => a.seat - b.seat).map((player) => {
+          const committed = handMap.get(player.id)?.totalBet ?? 0;
+          const provisionalNet = player.stack + committed - player.borrowed;
+          return (
+            <div className="ledger-row" key={player.id}>
+              <span><i>{player.name.slice(0, 1)}</i><b>{player.name}</b></span>
+              <span><b>{player.borrowCount} 手</b><small>{player.borrowed} 筹码</small></span>
+              <strong className={provisionalNet > 0 ? "positive" : provisionalNet < 0 ? "negative" : "zero"}>{provisionalNet > 0 ? "+" : ""}{provisionalNet}</strong>
+            </div>
+          );
+        })}
+      </div>
+      <div className="ledger-total"><span>全桌累计借入</span><strong>{state.players.reduce((sum, player) => sum + player.borrowed, 0)}</strong></div>
+    </section>
+  );
+}
+
+function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credentials; onLeave: () => void; onRoomEnded: () => void }) {
+  const [state, setState] = useState<PlayerView | null>(null);
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [notice, setNotice] = useState("");
+  const [leaving, setLeaving] = useState(false);
+  const socketRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const open = () => {
+      if (cancelled) return;
+      setConnection("connecting");
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(`${protocol}//${window.location.host}/api/rooms/${credentials.code}/ws?playerId=${encodeURIComponent(credentials.playerId)}&token=${encodeURIComponent(credentials.token)}`);
+      socketRef.current = socket;
+      socket.onopen = () => setConnection("online");
+      socket.onmessage = (event) => {
+        const message = JSON.parse(event.data) as { type: string; state?: PlayerView; error?: string };
+        if (message.type === "state" && message.state) setState(message.state);
+        if (message.type === "left") onLeave();
+        if (message.type === "room_ended") onRoomEnded();
+        if (message.type === "error") {
+          setLeaving(false);
+          setNotice(message.error ?? "操作失败");
+          window.setTimeout(() => setNotice(""), 3200);
+        }
+      };
+      socket.onclose = () => {
+        if (cancelled) return;
+        setConnection("offline");
+        retryTimer = setTimeout(open, 1800);
+      };
+    };
+    open();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      socketRef.current?.close();
+    };
+  }, [credentials, onLeave, onRoomEnded]);
+
+  const send = useCallback((message: Record<string, unknown>) => {
+    if (socketRef.current?.readyState !== WebSocket.OPEN) {
+      setNotice("正在重新连接，请稍等");
+      return;
+    }
+    socketRef.current.send(JSON.stringify({ ...message, commandId: makeCommandId() }));
+  }, []);
+
+  const inviteUrl = typeof window === "undefined" ? "" : `${window.location.origin}/?room=${credentials.code}`;
+  const me = state?.players.find((player) => player.id === credentials.playerId);
+  const isOwner = state?.ownerId === credentials.playerId;
+  const activePlayerCount = state?.players.filter((player) => !player.sittingOut && player.stack > 0).length ?? 0;
+
+  async function copyInvite() {
+    await navigator.clipboard.writeText(`博弈论学术研讨会：${inviteUrl}\n小组码：${credentials.code}`);
+    setNotice("邀请链接已复制");
+    window.setTimeout(() => setNotice(""), 2200);
+  }
+
+  function requestLeave() {
+    const message = isOwner
+      ? "你是房主。退出后整个研讨立即结束；未完成的本手下注会退回，并保存最终盈亏。确定退出吗？"
+      : "退出后会保留你的身份、筹码和借码账目。若本轮仍在进行，系统会自动退出本轮。确定退出吗？";
+    if (!confirm(message)) return;
+    if (socketRef.current?.readyState !== WebSocket.OPEN) {
+      setNotice("正在重新连接，请稍后再退出");
+      return;
+    }
+    setLeaving(true);
+    socketRef.current.send(JSON.stringify({ type: "leave", commandId: makeCommandId() }));
+  }
+
+  async function copySummary() {
+    if (!state) return;
+    if (state.hand) {
+      setNotice("请等本轮结束后再复制最终账目");
+      window.setTimeout(() => setNotice(""), 2600);
+      return;
+    }
+    const lines = [...state.players].sort((a, b) => a.seat - b.seat).map((player) => `${player.name}：借 ${player.borrowCount} 手（${player.borrowed}），剩余 ${player.stack}，净输赢 ${player.stack - player.borrowed >= 0 ? "+" : ""}${player.stack - player.borrowed}`);
+    await navigator.clipboard.writeText(`学习小组 · 第 ${state.tableNumber} 次研讨结算\n${lines.join("\n")}`);
+    setNotice("本桌账目已复制");
+    window.setTimeout(() => setNotice(""), 2200);
+  }
+
+  if (!state) return <div className="loading-room"><span className="chip-loader">Σ</span><h1>正在准备研讨环境</h1><p>连接到学习小组 {credentials.code}…</p></div>;
+
+  return (
+    <main className="game-shell">
+      <div className="rotate-hint"><b>↻</b><span>手机横屏体验更好</span></div>
+      {notice && <div className="toast">{notice}</div>}
+      <header className="game-topbar">
+        <div className="game-brand"><span>Σ</span><div><strong>博弈论研讨会</strong><small>学习小组</small></div></div>
+        <div className="room-code-block"><small>小组码</small><strong>{credentials.code}</strong><button onClick={copyInvite}>复制邀请</button></div>
+        <div className="top-actions">
+          <span className={`connection ${connection}`}><i />{connection === "online" ? "已连接" : connection === "connecting" ? "连接中" : "重连中"}</span>
+          <button className="ghost-button" onClick={copySummary}>复制账目</button>
+          <button className="ghost-button muted leave-table-button" disabled={leaving} onClick={requestLeave}>{leaving ? "正在退出…" : "退出研讨"}</button>
+        </div>
+      </header>
+
+      <div className="game-layout">
+        <StrategyTable state={state} meId={credentials.playerId} send={send} />
+        <aside className="side-panel">
+          <section className="my-stack-card">
+            <span>我的可用筹码</span><strong>{me?.stack ?? 0}</strong>
+            <div><span>已借 {me?.borrowCount ?? 0} 手</span><span>共 {me?.borrowed ?? 0}</span></div>
+            <button onClick={() => send({ type: "borrow" })}>再借一手 <b>+200</b></button>
+            {me && me.pendingBorrow > 0 && <p>已申请，当前手牌结束后到账 +{me.pendingBorrow}</p>}
+          </section>
+          <Ledger state={state} />
+          {isOwner && (
+            <section className="host-controls">
+              <div><span>主持人控制</span><small>盲注 {state.smallBlind} / {state.bigBlind}</small></div>
+              <button className="start-button" disabled={Boolean(state.hand) || activePlayerCount < 2} onClick={() => send({ type: "start_hand" })}>{state.hand ? "本轮进行中" : "开始下一轮"}</button>
+              <button className="new-table-button" disabled={Boolean(state.hand)} onClick={() => { if (confirm("开新桌会清空当前桌账目，确定已经复制结算了吗？")) send({ type: "new_table" }); }}>结算后开新桌</button>
+            </section>
+          )}
+          <p className="fair-play">研究积分无现金价值 · 不可充值、提现或兑换</p>
+        </aside>
+      </div>
+    </main>
+  );
+}
+
+export function StudyGroupApp() {
+  const [credentials, setCredentials] = useState<Credentials | null>(null);
+  const [rememberedCredentials, setRememberedCredentials] = useState<Credentials | null>(null);
+  const [initialCode, setInitialCode] = useState("");
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatus>({ active: null, history: [] });
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const response = await fetch("/api/status", { cache: "no-store" });
+      if (response.ok) setServiceStatus(await response.json() as ServiceStatus);
+    } catch {
+      // The entry form will surface connection errors if the service is unavailable.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus();
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("room")?.toUpperCase() ?? "";
+    const intentionallyLeft = params.get("left") === "1";
+    setInitialCode(code);
+    if (code) {
+      const currentKey = sessionKey(code);
+      const oldKey = legacySessionKey(code);
+      const saved = localStorage.getItem(currentKey) ?? localStorage.getItem(oldKey);
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved) as Credentials;
+          localStorage.setItem(currentKey, saved);
+          localStorage.removeItem(oldKey);
+          setRememberedCredentials(parsed);
+          if (!intentionallyLeft) setCredentials(parsed);
+        } catch {
+          localStorage.removeItem(currentKey);
+          localStorage.removeItem(oldKey);
+        }
+      }
+    }
+  }, [refreshStatus]);
+
+  const connected = useCallback((nextCredentials: Credentials) => {
+    setRememberedCredentials(nextCredentials);
+    setCredentials(nextCredentials);
+  }, []);
+
+  const leave = useCallback(() => {
+    if (!credentials) return;
+    setRememberedCredentials(credentials);
+    setInitialCode(credentials.code);
+    window.history.replaceState({}, "", `/?room=${credentials.code}&left=1`);
+    setCredentials(null);
+  }, [credentials]);
+
+  const roomEnded = useCallback(() => {
+    if (credentials) localStorage.removeItem(sessionKey(credentials.code));
+    setCredentials(null);
+    setRememberedCredentials(null);
+    setInitialCode("");
+    window.history.replaceState({}, "", "/");
+    window.setTimeout(() => void refreshStatus(), 120);
+  }, [credentials, refreshStatus]);
+
+  return credentials
+    ? <GameRoom credentials={credentials} onLeave={leave} onRoomEnded={roomEnded} />
+    : <Landing initialCode={initialCode} resumeCredentials={rememberedCredentials?.code === initialCode ? rememberedCredentials : null} serviceStatus={serviceStatus} onConnected={connected} />;
+}
