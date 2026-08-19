@@ -198,6 +198,29 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .my-stack-card button { width: 100%; margin-top: 14px; border: 1px solid rgba(230,184,91,.42); background: rgba(230,184,91,.1); color: #f0d68f; padding: 10px; border-radius: 8px; font-size: 12px; }
 .my-stack-card button b { margin-left: 6px; }
 .my-stack-card > p { margin: 9px 0 0; text-align: center; color: #54d29d; font-size: 9px; }
+.outs-card { margin-top: 15px; padding: 14px; border: 1px solid rgba(107,218,172,.2); border-radius: 13px; background: linear-gradient(145deg, rgba(21,66,52,.72), rgba(8,39,31,.78)); }
+.outs-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 11px; }
+.outs-heading span { color: #68a98e; font-size: 8px; letter-spacing: .12em; }
+.outs-heading h2 { margin: 3px 0 0; font-size: 14px; }
+.outs-heading > b { flex: 0 0 auto; padding: 4px 7px; border-radius: 999px; color: #9ce4c5; background: rgba(84,210,157,.1); font-size: 8px; }
+.outs-empty, .outs-none { margin: 6px 0 0; padding: 11px; border-radius: 8px; color: #78988a; background: rgba(0,0,0,.1); font-size: 10px; line-height: 1.55; text-align: center; }
+.outs-current, .outs-river { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,.13); }
+.outs-current span, .outs-river span { color: #749187; font-size: 9px; }
+.outs-current strong, .outs-river strong { color: var(--gold-light); font-size: 13px; }
+.outs-river { flex-wrap: wrap; }.outs-river p { width: 100%; margin: 0; color: #68867a; font-size: 9px; }
+.outs-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 7px; }
+.outs-metrics > div { min-width: 0; padding: 8px 5px; border: 1px solid rgba(255,255,255,.055); border-radius: 8px; background: rgba(0,0,0,.11); text-align: center; }
+.outs-metrics span { display: block; color: #6e8b7f; font-size: 8px; white-space: nowrap; }
+.outs-metrics strong { display: block; margin-top: 4px; color: #dce9e3; font-size: 13px; }
+.outs-metrics strong small { color: #87a79a; font-size: 8px; }.outs-metrics > div > small { display: block; min-height: 20px; margin-top: 2px; color: #4f7062; font-size: 7px; line-height: 1.25; }
+.backdoor-note { margin: 7px 0 0; color: #cbb875; font-size: 8px; line-height: 1.45; }
+.outs-details, .outs-terms { margin-top: 8px; border-top: 1px solid rgba(255,255,255,.07); }
+.outs-details summary, .outs-terms summary { padding-top: 8px; color: #8fb1a2; cursor: pointer; font-size: 9px; }
+.outs-category-list { margin-top: 8px; display: grid; gap: 7px; }
+.outs-category > span { display: flex; align-items: center; gap: 5px; color: #c5d5ce; font-size: 9px; }.outs-category > span b { display: grid; place-items: center; min-width: 16px; height: 16px; border-radius: 50%; color: #173126; background: #79d8b1; font-size: 8px; }
+.outs-category > div { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.outs-category i { padding: 3px 5px; border-radius: 4px; color: #25352e; background: #f3eee1; font-size: 9px; font-style: normal; font-weight: 800; }.outs-category i.red { color: #bc443d; }
+.overlap-note, .outs-terms p, .outs-warning { margin: 7px 0 0; color: #638174; font-size: 8px; line-height: 1.5; }.outs-terms p b { color: #a9c6ba; }.outs-warning { color: #8f7f5d; }
 .ledger-card { margin-top: 15px; border: 1px solid rgba(255,255,255,.09); border-radius: 13px; background: rgba(255,255,255,.025); overflow: hidden; }
 .panel-heading { display: flex; justify-content: space-between; align-items: center; padding: 14px 15px 11px; border-bottom: 1px solid rgba(255,255,255,.07); }
 .panel-heading span { color: #6f8b7e; font-size: 9px; }
@@ -252,7 +275,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .entry-card { width: min(460px, 100%); margin: auto; }
   .game-layout { grid-template-columns: 1fr; }
   .side-panel { border-left: 0; border-top: 1px solid rgba(255,255,255,.08); max-height: none; display: grid; grid-template-columns: 1fr 1.3fr; gap: 14px; }
-  .ledger-card { margin-top: 0; grid-row: span 2; }
+  .outs-card { margin-top: 0; }.ledger-card { margin-top: 0; grid-column: 2; grid-row: 1 / span 2; }
   .host-controls { margin: 0; }
   .fair-play { grid-column: 1 / -1; }
 }
@@ -276,7 +299,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .player-seat { width: 92px; }.player-pod { top: 12px; }.player-name { font-size: 9px; }.player-pod > strong { font-size: 11px; }
   .table-center { left: 20%; right: 20%; }.community-cards { gap: 3px; }.playing-card, .card-slot { width: 39px; height: 57px; }
   .action-dock { padding: 10px; }.action { min-width: 78px; height: 42px; font-size: 11px; }.raise-control { gap: 6px; flex-wrap: wrap; justify-content: center; }.raise-control label { grid-template-columns: auto 78px; }.raise-control input { width: 78px; }
-  .side-panel { grid-template-columns: 1fr; padding: 12px; }.ledger-card { grid-row: auto; }.fair-play { grid-column: auto; }
+  .side-panel { grid-template-columns: 1fr; padding: 12px; }.outs-card, .ledger-card { grid-column: auto; grid-row: auto; }.fair-play { grid-column: auto; }
 }
 
 @media (max-width: 700px) and (orientation: portrait) {
@@ -299,6 +322,6 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .action { min-width: 72px; height: 39px; font-size: 10px; }.raise-control input { height: 34px; }.raise-presets button { min-width: 43px; padding: 0 5px; }
   .side-panel { display: block; max-height: calc(100dvh - 50px); padding: 8px; overflow-y: auto; border-left: 1px solid rgba(255,255,255,.08); border-top: 0; }
   .my-stack-card { padding: 10px; }.my-stack-card > strong { display: inline-block; font-size: 25px; margin: 3px 0 5px; }.my-stack-card button { margin-top: 7px; padding: 7px; }
-  .ledger-card { margin-top: 8px; }.ledger-list { max-height: 120px; }.host-controls { margin-top: 8px; padding-top: 8px; }.fair-play { margin-top: 8px; }
+  .outs-card, .ledger-card { margin-top: 8px; }.outs-card { padding: 9px; }.outs-heading { margin-bottom: 7px; }.outs-details, .outs-terms { margin-top: 6px; }.ledger-list { max-height: 120px; }.host-controls { margin-top: 8px; padding-top: 8px; }.fair-play { margin-top: 8px; }
   .chat-widget { right: 8px; bottom: 8px; }.chat-dialog { width: 290px; height: min(330px, calc(100dvh - 16px)); }.chat-dialog header { padding: 8px 10px; }.chat-list { padding: 8px; }.chat-message { margin-bottom: 6px; }.chat-emojis { padding-top: 4px; }.chat-compose { padding-bottom: 7px; }
 }

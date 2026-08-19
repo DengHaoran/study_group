@@ -23,6 +23,8 @@ test("build contains the finished study group site", async () => {
   assert.match(app, /小瞎/);
   assert.match(app, /大瞎/);
   assert.match(app, /上一手结果已保留/);
+  assert.match(app, /Outs 与成牌概率/);
+  assert.match(app, /本机精确计算/);
   assert.match(layout, /学习小组/);
   assert.match(layout, /\/og\.png/);
   assert.ok(clientFiles.includes("og.png"));

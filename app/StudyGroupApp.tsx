@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, chatGraphemeCount, truncateChatText } from "../packages/game-engine";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, analyzeOuts, chatGraphemeCount, truncateChatText } from "../packages/game-engine";
 import type { Card as CardValue, PlayerView, RoomResult } from "../packages/game-engine";
 
 interface Credentials {
@@ -50,6 +50,15 @@ function PlayingCard({ value, small = false, hidden = false }: { value?: CardVal
       <span className="card-suit">{suit.symbol}</span>
     </span>
   );
+}
+
+function compactCard(card: CardValue) {
+  const suit = suitMap[card[1] as keyof typeof suitMap];
+  return { text: `${card[0] === "T" ? "10" : card[0]}${suit.symbol}`, color: suit.className };
+}
+
+function percent(value: number | null) {
+  return value === null ? "—" : `${(value * 100).toFixed(2)}%`;
 }
 
 interface ServiceStatus {
@@ -414,6 +423,74 @@ function Ledger({ state }: { state: PlayerView }) {
   );
 }
 
+function OutsPanel({ state, meId }: { state: PlayerView; meId: string }) {
+  const meHand = state.hand?.players.find((player) => player.playerId === meId);
+  const firstHoleCard = meHand?.holeCards?.[0] ?? null;
+  const secondHoleCard = meHand?.holeCards?.[1] ?? null;
+  const boardSignature = state.hand?.board.join(",") ?? "";
+  const analysis = useMemo(() => {
+    if (!firstHoleCard || !secondHoleCard) return null;
+    const board = boardSignature ? boardSignature.split(",") as CardValue[] : [];
+    return analyzeOuts({ holeCards: [firstHoleCard, secondHoleCard], board });
+  }, [boardSignature, firstHoleCard, secondHoleCard]);
+
+  let content;
+  if (!state.hand || !meHand?.holeCards) {
+    content = <p className="outs-empty">下一手翻牌后开始计算。</p>;
+  } else if (meHand.folded) {
+    content = <p className="outs-empty">你已退出本轮，停止更新成牌提示。</p>;
+  } else if (!analysis || analysis.stage === "preflop") {
+    content = <p className="outs-empty">翻牌前不定义 Outs，翻牌后自动显示。</p>;
+  } else if (analysis.stage === "river") {
+    content = <div className="outs-river"><span>当前牌型</span><strong>{analysis.currentHandLabel}</strong><p>公共牌已经发完，没有后续 Outs。</p></div>;
+  } else {
+    const nextLabel = analysis.stage === "flop" ? "转牌命中" : "河牌命中";
+    const laterLabel = analysis.stage === "flop" ? "河牌前提升" : "河牌成牌";
+    content = (
+      <>
+        <div className="outs-current"><span>当前牌型</span><strong>{analysis.currentHandLabel}</strong></div>
+        <div className="outs-metrics" aria-live="polite">
+          <div><span>直接 Outs</span><strong>{analysis.outs.length}<small> 张</small></strong></div>
+          <div><span>{nextLabel}</span><strong>{percent(analysis.nextCardProbability)}</strong><small>{analysis.outs.length}/{analysis.unknownCardCount}</small></div>
+          <div><span>{laterLabel}</span><strong>{percent(analysis.byRiverProbability)}</strong><small>{analysis.exactRunoutCount.toLocaleString("zh-CN")} 种精确枚举</small></div>
+        </div>
+        {analysis.backdoorProbability !== null && analysis.backdoorProbability > 0 && (
+          <p className="backdoor-note">后门提升约 {percent(analysis.backdoorProbability)}，需要后两张共同配合。</p>
+        )}
+        {analysis.categories.length > 0 ? (
+          <details className="outs-details">
+            <summary>查看 Outs 明细</summary>
+            <div className="outs-category-list">
+              {analysis.categories.map((category) => (
+                <div key={category.label} className="outs-category">
+                  <span>{category.label}<b>{category.cards.length}</b></span>
+                  <div>{category.cards.map((card) => {
+                    const display = compactCard(card);
+                    return <i className={display.color} key={`${category.label}-${card}`}>{display.text}</i>;
+                  })}</div>
+                </div>
+              ))}
+            </div>
+            {analysis.overlapCards.length > 0 && <p className="overlap-note">重叠牌只计一次：{analysis.overlapCards.map((card) => compactCard(card).text).join("、")}</p>}
+          </details>
+        ) : <p className="outs-none">目前没有能在下一张直接提升牌型的 Outs。</p>}
+        <details className="outs-terms">
+          <summary>术语与计算范围</summary>
+          <p><b>Outs</b> 是下一张出现后能提升你牌型的未知牌；<b>后门</b> 是需要后两张共同配合的机会。这里只使用你的底牌和已公开公共牌，牌型提升不等于一定获胜。</p>
+        </details>
+        <p className="outs-warning">{analysis.warnings.join(" ")}</p>
+      </>
+    );
+  }
+
+  return (
+    <section className="outs-card">
+      <div className="outs-heading"><div><span>本机精确计算</span><h2>Outs 与成牌概率</h2></div><b>仅你可见</b></div>
+      {content}
+    </section>
+  );
+}
+
 function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credentials; onLeave: () => void; onRoomEnded: () => void }) {
   const [state, setState] = useState<PlayerView | null>(null);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -562,6 +639,7 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
             <button onClick={() => send({ type: "borrow" })}>再借一手 <b>+200</b></button>
             {me && me.pendingBorrow > 0 && <p>已申请，当前手牌结束后到账 +{me.pendingBorrow}</p>}
           </section>
+          <OutsPanel state={state} meId={credentials.playerId} />
           <Ledger state={state} />
           {isOwner && (
             <section className="host-controls">
