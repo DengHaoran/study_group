@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ACTION_TIMEOUT_MS, GameError, act, actOnTimeout, addPlayer, borrowChips, createRoomState, disconnectPlayer, endRoom, evaluateBest, leaveTable, reclaimPlayerByName, revealLastHandCards, returnToTable, startHand, startNewTable, toPlayerView } from "./index";
+import { ACTION_TIMEOUT_MS, DEFAULT_ROOM_SETTINGS, GameError, act, actOnTimeout, addPlayer, borrowChips, createRoomState, disconnectPlayer, endRoom, evaluateBest, leaveTable, normalizeRoomState, reclaimPlayerByName, revealLastHandCards, returnToTable, startHand, startNewTable, toPlayerView, updateRoomSettings, type RoomState } from "./index";
 
 function roomWithPlayers(count = 2) {
   let state = createRoomState({ id: "room-1", code: "ABC123", ownerId: "p1", ownerName: "房主" });
@@ -51,9 +51,53 @@ describe("借一手", () => {
     const next = startNewTable(borrowed, "p1").state;
     expect(next.players.every((player) => player.stack === 200 && player.borrowed === 200 && player.borrowCount === 1)).toBe(true);
   });
+
+  it("房主可以在两手之间设置借入上限，初始一手计入次数", () => {
+    let state = updateRoomSettings(roomWithPlayers(2), "p1", { ...DEFAULT_ROOM_SETTINGS, maxBorrowHands: 2 }).state;
+    state = borrowChips(state, "p2", "limit-second").state;
+    expect(() => borrowChips(state, "p2", "limit-third")).toThrowError(/达到本桌借入上限/);
+  });
+
+  it("待到账借码也占用借入上限", () => {
+    let state = updateRoomSettings(roomWithPlayers(2), "p1", { ...DEFAULT_ROOM_SETTINGS, maxBorrowHands: 2 }).state;
+    state = startHand(state, "p1").state;
+    state = borrowChips(state, "p2", "pending-limit").state;
+    expect(() => borrowChips(state, "p2", "pending-over-limit")).toThrowError(/达到本桌借入上限/);
+  });
 });
 
 describe("牌局", () => {
+  it("旧房间状态自动补齐默认设置", () => {
+    const oldState = structuredClone(roomWithPlayers(2)) as Partial<RoomState>;
+    delete oldState.settings;
+    expect(normalizeRoomState(oldState as RoomState).settings).toEqual(DEFAULT_ROOM_SETTINGS);
+  });
+
+  it("只有房主能修改设置", () => {
+    expect(() => updateRoomSettings(roomWithPlayers(2), "p2", DEFAULT_ROOM_SETTINGS)).toThrowError(/只有房主/);
+  });
+
+  it("手牌中可以立即切换 Outs，但不能修改借入上限", () => {
+    const state = startHand(roomWithPlayers(2), "p1").state;
+    expect(updateRoomSettings(state, "p1", { ...DEFAULT_ROOM_SETTINGS, outsEnabled: false }).state.settings.outsEnabled).toBe(false);
+    expect(() => updateRoomSettings(state, "p1", { ...DEFAULT_ROOM_SETTINGS, maxBorrowHands: 5 })).toThrowError(/两手之间/);
+  });
+
+  it("修改思考时间不重置当前倒计时，并从下一次行动开始生效", () => {
+    let state = startHand(roomWithPlayers(3), "p1").state;
+    const originalDeadline = state.hand?.actionDeadlineAt;
+    state = updateRoomSettings(state, "p1", { ...DEFAULT_ROOM_SETTINGS, actionTimeoutSeconds: 60 }).state;
+    expect(state.hand?.actionDeadlineAt).toBe(originalDeadline);
+    const actingPlayer = state.players.find((player) => player.seat === state.hand?.actionSeat)!;
+    const before = Date.now();
+    state = act(state, actingPlayer.id, { type: "fold" }).state;
+    expect(Date.parse(state.hand?.actionDeadlineAt ?? "")).toBeGreaterThanOrEqual(before + 60_000);
+  });
+
+  it("借入上限不能低于当前任何玩家已经借入的次数", () => {
+    const state = borrowChips(roomWithPlayers(2), "p2", "borrow-before-lower-limit").state;
+    expect(() => updateRoomSettings(state, "p1", { ...DEFAULT_ROOM_SETTINGS, maxBorrowHands: 1 })).toThrowError(/不能低于当前已借的 2 手/);
+  });
   it("拒绝重复的内部玩家 ID", () => {
     const state = roomWithPlayers(2);
     expect(() => addPlayer(state, { id: "p1", name: "另一个人" })).toThrowError(/玩家 ID 已存在/);

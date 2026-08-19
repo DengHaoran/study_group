@@ -1,6 +1,8 @@
 import { compareHands, evaluateBest, shuffleDeck } from "./cards";
 import {
   BORROW_UNIT,
+  DEFAULT_ACTION_TIMEOUT_SECONDS,
+  DEFAULT_ROOM_SETTINGS,
   GameError,
   MAX_PLAYERS,
   type BorrowRecord,
@@ -12,11 +14,12 @@ import {
   type PlayerView,
   type PotResult,
   type RoomState,
+  type RoomSettings,
   type TablePlayer,
 } from "./types";
 
 const now = () => new Date().toISOString();
-export const ACTION_TIMEOUT_MS = 20_000;
+export const ACTION_TIMEOUT_MS = DEFAULT_ACTION_TIMEOUT_SECONDS * 1_000;
 const clone = <T>(value: T): T => structuredClone(value);
 
 function randomId(prefix: string): string {
@@ -85,7 +88,7 @@ function setNextAction(state: RoomState, afterSeat: number): void {
   state.hand.actionSeat = nextMatchingSeat(state, afterSeat, pending);
   state.hand.actionDeadlineAt = state.hand.actionSeat === null
     ? null
-    : new Date(Date.now() + ACTION_TIMEOUT_MS).toISOString();
+    : new Date(Date.now() + state.settings.actionTimeoutSeconds * 1_000).toISOString();
 }
 
 function applyPendingBorrows(state: RoomState): BorrowRecord[] {
@@ -257,7 +260,16 @@ function advanceAfterAction(state: RoomState, actedSeat: number): BorrowRecord[]
   return [];
 }
 
-export function createRoomState(input: { id: string; code: string; ownerId: string; ownerName: string }): RoomState {
+export function normalizeRoomState(stateInput: RoomState): RoomState {
+  const state = stateInput;
+  state.settings = {
+    ...DEFAULT_ROOM_SETTINGS,
+    ...(state.settings ?? {}),
+  };
+  return state;
+}
+
+export function createRoomState(input: { id: string; code: string; ownerId: string; ownerName: string; settings?: Partial<RoomSettings> }): RoomState {
   const owner: TablePlayer = {
     id: input.ownerId,
     name: input.ownerName,
@@ -279,6 +291,7 @@ export function createRoomState(input: { id: string; code: string; ownerId: stri
     dealerSeat: null,
     smallBlind: 1,
     bigBlind: 2,
+    settings: { ...DEFAULT_ROOM_SETTINGS, ...input.settings },
     status: "waiting",
     players: [owner],
     hand: null,
@@ -335,6 +348,10 @@ export function reclaimPlayerByName(stateInput: RoomState, name: string): Engine
 export function borrowChips(stateInput: RoomState, playerId: string, commandId: string): EngineResult {
   const state = clone(stateInput);
   const player = playerById(state, playerId);
+  const usedHands = player.borrowCount + Math.floor(player.pendingBorrow / BORROW_UNIT);
+  if (state.settings.maxBorrowHands !== null && usedHands >= state.settings.maxBorrowHands) {
+    throw new GameError("已经达到本桌借入上限", "BORROW_LIMIT_REACHED");
+  }
   const requestedAt = now();
   const participatesInCurrentHand = Boolean(state.hand?.players.some((candidate) => candidate.playerId === playerId));
   const record: BorrowRecord = {
@@ -351,6 +368,29 @@ export function borrowChips(stateInput: RoomState, playerId: string, commandId: 
   }
   state.version += 1;
   return { state, borrowRecords: [record] };
+}
+
+export function updateRoomSettings(stateInput: RoomState, actorId: string, settings: RoomSettings): EngineResult {
+  const state = clone(stateInput);
+  if (actorId !== state.ownerId) throw new GameError("只有房主可以修改牌局设置", "OWNER_ONLY");
+  if (!Number.isInteger(settings.actionTimeoutSeconds) || settings.actionTimeoutSeconds < 10 || settings.actionTimeoutSeconds > 120) {
+    throw new GameError("思考时间必须是 10 到 120 秒的整数", "INVALID_ACTION_TIMEOUT");
+  }
+  if (settings.maxBorrowHands !== null && (!Number.isInteger(settings.maxBorrowHands) || settings.maxBorrowHands < 1 || settings.maxBorrowHands > 50)) {
+    throw new GameError("借入上限必须是 1 到 50 手，或者不设上限", "INVALID_BORROW_LIMIT");
+  }
+  if (state.hand && settings.maxBorrowHands !== state.settings.maxBorrowHands) {
+    throw new GameError("借入上限只能在两手之间修改", "HAND_ACTIVE");
+  }
+  if (settings.maxBorrowHands !== null) {
+    const highestUsedHands = Math.max(...state.players.map((player) => player.borrowCount + Math.floor(player.pendingBorrow / BORROW_UNIT)));
+    if (settings.maxBorrowHands < highestUsedHands) {
+      throw new GameError(`借入上限不能低于当前已借的 ${highestUsedHands} 手`, "BORROW_LIMIT_TOO_LOW");
+    }
+  }
+  state.settings = { ...settings };
+  state.version += 1;
+  return { state };
 }
 
 export function leaveTable(stateInput: RoomState, playerId: string): EngineResult {

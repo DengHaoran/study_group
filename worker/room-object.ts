@@ -14,16 +14,19 @@ import {
   endRoom,
   leaveTable,
   normalizePlayerName,
+  normalizeRoomState,
   reclaimPlayerByName,
   returnToTable,
   revealLastHandCards,
   startHand,
   startNewTable,
   toPlayerView,
+  updateRoomSettings,
   type BorrowRecord,
   type EngineResult,
   type RoomResult,
   type RoomState,
+  type RoomSettings,
 } from "../packages/game-engine";
 
 interface Env {
@@ -49,11 +52,18 @@ interface ChatMessage {
   sentAt: number;
 }
 
+const settingsSchema = z.object({
+  maxBorrowHands: z.number().int().min(1).max(50).nullable(),
+  actionTimeoutSeconds: z.number().int().min(10).max(120),
+  outsEnabled: z.boolean(),
+});
+
 const createSchema = z.object({
   code: z.string().length(6),
   ownerId: z.string().min(1),
   ownerName: z.string().trim().min(1).max(16),
   tokenHash: z.string().length(64),
+  settings: settingsSchema.optional(),
 });
 
 const joinSchema = z.object({
@@ -72,6 +82,7 @@ const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("leave"), commandId: z.string().min(8).max(100) }),
   z.object({ type: z.literal("raise_to"), commandId: z.string().min(8).max(100), amount: z.number().int().positive() }),
   z.object({ type: z.literal("show_cards"), commandId: z.string().min(8).max(100) }),
+  z.object({ type: z.literal("update_settings"), commandId: z.string().min(8).max(100), settings: settingsSchema }),
   z.object({ type: z.literal("chat"), commandId: z.string().min(8).max(100), text: z.string().max(160) }),
 ]);
 
@@ -104,7 +115,7 @@ export class RoomObject extends DurableObject<Env> {
 
   private loadState(): RoomState | null {
     const rows = this.ctx.storage.sql.exec<{ state_json: string }>("SELECT state_json FROM room_state WHERE id = 1").toArray();
-    return rows[0] ? JSON.parse(rows[0].state_json) as RoomState : null;
+    return rows[0] ? normalizeRoomState(JSON.parse(rows[0].state_json) as RoomState) : null;
   }
 
   private writeResult(result: EngineResult, clearBorrowRecords = false): void {
@@ -228,6 +239,17 @@ export class RoomObject extends DurableObject<Env> {
     }
   }
 
+  private broadcastSettingsNotice(settings: RoomSettings): void {
+    const maximum = settings.maxBorrowHands === null ? "不限" : `${settings.maxBorrowHands}手`;
+    const payload = JSON.stringify({
+      type: "settings_updated",
+      message: `房主已更新设置：最多借 ${maximum} · 思考 ${settings.actionTimeoutSeconds} 秒 · 成牌提示${settings.outsEnabled ? "开启" : "关闭"}`,
+    });
+    for (const socket of this.ctx.getWebSockets()) {
+      try { socket.send(payload); } catch { /* socket closed */ }
+    }
+  }
+
   private async scheduleNextAlarm(state: RoomState): Promise<void> {
     if (state.status === "ended") {
       await this.ctx.storage.deleteAlarm();
@@ -247,8 +269,10 @@ export class RoomObject extends DurableObject<Env> {
 
     if (url.pathname === "/internal/create" && request.method === "POST") {
       if (this.loadState()) return json({ error: "小组码已存在" }, 409);
-      const input = createSchema.parse(await request.json());
-      const state = createRoomState({ id: this.ctx.id.toString(), code: input.code, ownerId: input.ownerId, ownerName: input.ownerName });
+      const parsed = createSchema.safeParse(await request.json());
+      if (!parsed.success) return json({ error: "牌局参数不正确，请检查后重试" }, 400);
+      const input = parsed.data;
+      const state = createRoomState({ id: this.ctx.id.toString(), code: input.code, ownerId: input.ownerId, ownerName: input.ownerName, settings: input.settings });
       state.players[0].connected = false;
       this.ctx.storage.transactionSync(() => {
         this.writeResult({ state });
@@ -382,6 +406,7 @@ export class RoomObject extends DurableObject<Env> {
           break;
         case "raise_to": result = act(state, attachment.playerId, { type: "raiseTo", amount: command.amount }); break;
         case "show_cards": result = revealLastHandCards(state, attachment.playerId); break;
+        case "update_settings": result = updateRoomSettings(state, attachment.playerId, command.settings); break;
       }
 
       this.ctx.storage.transactionSync(() => {
@@ -389,6 +414,7 @@ export class RoomObject extends DurableObject<Env> {
         this.markProcessed(command.commandId, attachment.playerId);
       });
       this.broadcast(result.state);
+      if (command.type === "update_settings") this.broadcastSettingsNotice(result.state.settings);
       await this.scheduleNextAlarm(result.state);
       if (command.type === "leave") socket.send(JSON.stringify({ type: "left" }));
     } catch (error) {

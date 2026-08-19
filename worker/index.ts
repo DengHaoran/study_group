@@ -56,7 +56,10 @@ const worker = {
     }
 
     if (url.pathname === "/api/rooms" && request.method === "POST") {
-      const body = await request.json() as { name?: string };
+      const body = await request.json() as {
+        name?: string;
+        settings?: { maxBorrowHands: number | null; actionTimeoutSeconds: number; outsEnabled: boolean };
+      };
       const name = body.name?.trim().slice(0, 16);
       if (!name) return Response.json({ error: "请输入昵称" }, { status: 400 });
 
@@ -80,7 +83,7 @@ const worker = {
         const response = await room.fetch("https://room/internal/create", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, ownerId: playerId, ownerName: name, tokenHash }),
+          body: JSON.stringify({ code, ownerId: playerId, ownerName: name, tokenHash, settings: body.settings }),
         });
         if (response.ok) return Response.json({ code, playerId, token });
 

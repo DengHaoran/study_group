@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, analyzeOuts, chatGraphemeCount, truncateChatText } from "../packages/game-engine";
-import type { Card as CardValue, PlayerView, RoomResult } from "../packages/game-engine";
+import { BORROW_UNIT, CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, analyzeOuts, chatGraphemeCount, truncateChatText } from "../packages/game-engine";
+import type { Card as CardValue, PlayerView, RoomResult, RoomSettings } from "../packages/game-engine";
 
 interface Credentials {
   code: string;
@@ -109,6 +109,9 @@ function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }:
   const [mode, setMode] = useState<"create" | "join">(initialCode ? "join" : "create");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [maxBorrowHands, setMaxBorrowHands] = useState("");
+  const [actionTimeoutSeconds, setActionTimeoutSeconds] = useState(20);
+  const [outsEnabled, setOutsEnabled] = useState(true);
   const arrivedByInvite = initialCode.length === 6;
 
   async function submit(event: FormEvent) {
@@ -122,7 +125,16 @@ function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }:
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim() }),
+        body: JSON.stringify({
+          name: name.trim(),
+          ...(mode === "create" ? {
+            settings: {
+              maxBorrowHands: maxBorrowHands === "" ? null : Number(maxBorrowHands),
+              actionTimeoutSeconds,
+              outsEnabled,
+            },
+          } : {}),
+        }),
       });
       const payload = await response.json() as Credentials & { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "暂时无法进入房间");
@@ -186,6 +198,17 @@ function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }:
               <input className="code-input" value={code} readOnly={arrivedByInvite} onChange={(event) => setCode(event.target.value.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 6))} placeholder="ABC123" autoCapitalize="characters" />
             </label>
           )}
+          {mode === "create" && (
+            <details className="create-settings">
+              <summary><span>牌局参数</span><small>200筹码 · 盲注1/2固定 · {maxBorrowHands === "" ? "不限借入" : `最多${maxBorrowHands}手`} · {actionTimeoutSeconds}秒 · 成牌提示{outsEnabled ? "开" : "关"}</small></summary>
+              <div className="create-settings-grid">
+                <label><span>最多借几手</span><input type="number" min={1} max={50} disabled={maxBorrowHands === ""} value={maxBorrowHands || 10} onChange={(event) => setMaxBorrowHands(event.target.value.replace(/\D/g, "").slice(0, 2))} /></label>
+                <label className="settings-check"><input type="checkbox" checked={maxBorrowHands === ""} onChange={(event) => setMaxBorrowHands(event.target.checked ? "" : "10")} /><span>不设上限</span></label>
+                <label><span>思考时间（秒）</span><input type="number" min={10} max={120} value={actionTimeoutSeconds} onChange={(event) => setActionTimeoutSeconds(Math.min(120, Math.max(10, Number(event.target.value) || 10)))} /></label>
+                <label className="settings-check"><input type="checkbox" checked={outsEnabled} onChange={(event) => setOutsEnabled(event.target.checked)} /><span>开启Outs与成牌概率</span></label>
+              </div>
+            </details>
+          )}
           {error && <p className="form-error">{error}</p>}
           <button className="primary-entry" disabled={busy || (mode === "create" && Boolean(serviceStatus.active))}>{busy ? "正在连接…" : mode === "create" ? "创建学习小组" : "加入学习小组"}<span>→</span></button>
           <p className="privacy-note">🔒 小组默认不公开，只有拿到小组码的人能加入</p>
@@ -217,7 +240,7 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
   const [raiseDraft, setRaiseDraft] = useState({ key: actionKey, value: "" });
   const raiseAmount = raiseDraft.key === actionKey ? raiseDraft.value : "";
   const setRaiseAmount = (value: string) => setRaiseDraft({ key: actionKey, value });
-  const [clockNow, setClockNow] = useState(0);
+  const [clockNow, setClockNow] = useState(() => Date.now());
   const [chatNow, setChatNow] = useState(0);
   const raiseValue = Number(raiseAmount);
   const currentBet = state.hand?.currentBet ?? 0;
@@ -230,7 +253,7 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
   const raiseIsReopened = Boolean(meHand && !state.hand?.actedSinceFullRaise.includes(meId));
   const canRaise = isMyTurn && raiseIsReopened && maximumRaise > currentBet;
   const actionDeadline = state.hand?.actionDeadlineAt ? Date.parse(state.hand.actionDeadlineAt) : null;
-  const secondsLeft = actionDeadline === null ? null : clockNow === 0 ? 20 : Math.max(0, Math.ceil((actionDeadline - clockNow) / 1000));
+  const secondsLeft = actionDeadline === null ? null : Math.max(0, Math.ceil((actionDeadline - clockNow) / 1000));
   const lastMe = state.lastResult?.players.find((player) => player.playerId === meId);
   const canShowCards = Boolean(state.lastResult && !state.hand && lastMe?.holeCards && !lastMe.winner
     && !(state.lastResult.voluntarilyRevealedIds ?? []).includes(meId));
@@ -429,13 +452,15 @@ function OutsPanel({ state, meId }: { state: PlayerView; meId: string }) {
   const secondHoleCard = meHand?.holeCards?.[1] ?? null;
   const boardSignature = state.hand?.board.join(",") ?? "";
   const analysis = useMemo(() => {
-    if (!firstHoleCard || !secondHoleCard) return null;
+    if (!state.settings.outsEnabled || !firstHoleCard || !secondHoleCard) return null;
     const board = boardSignature ? boardSignature.split(",") as CardValue[] : [];
     return analyzeOuts({ holeCards: [firstHoleCard, secondHoleCard], board });
-  }, [boardSignature, firstHoleCard, secondHoleCard]);
+  }, [boardSignature, firstHoleCard, secondHoleCard, state.settings.outsEnabled]);
 
   let content;
-  if (!state.hand || !meHand?.holeCards) {
+  if (!state.settings.outsEnabled) {
+    content = <p className="outs-empty">房主未开启本桌成牌提示。</p>;
+  } else if (!state.hand || !meHand?.holeCards) {
     content = <p className="outs-empty">下一手翻牌后开始计算。</p>;
   } else if (meHand.folded) {
     content = <p className="outs-empty">你已退出本轮，停止更新成牌提示。</p>;
@@ -491,6 +516,52 @@ function OutsPanel({ state, meId }: { state: PlayerView; meId: string }) {
   );
 }
 
+function RulesCard({ settings }: { settings: RoomSettings }) {
+  return (
+    <section className="rules-card">
+      <div className="panel-heading"><div><span>当前公开规则</span><h2>本桌参数</h2></div><small>筹码200 · 盲注1/2固定</small></div>
+      <div className="rules-grid">
+        <div><span>借入上限</span><strong>{settings.maxBorrowHands === null ? "不限" : `${settings.maxBorrowHands} 手`}</strong></div>
+        <div><span>思考时间</span><strong>{settings.actionTimeoutSeconds} 秒</strong></div>
+        <div><span>成牌提示</span><strong>{settings.outsEnabled ? "开启" : "关闭"}</strong></div>
+      </div>
+    </section>
+  );
+}
+
+function HostSettings({ state, send }: { state: PlayerView; send: (message: Record<string, unknown>) => void }) {
+  const [maximum, setMaximum] = useState(state.settings.maxBorrowHands === null ? "" : String(state.settings.maxBorrowHands));
+  const [seconds, setSeconds] = useState(state.settings.actionTimeoutSeconds);
+  const [outsEnabled, setOutsEnabled] = useState(state.settings.outsEnabled);
+
+  const maximumValue = maximum === "" ? null : Math.min(50, Math.max(1, Number(maximum) || 1));
+  return (
+    <details className="settings-card">
+      <summary><span>牌局设置</span><small>房主专用</small></summary>
+      <div className="settings-fields">
+        <div className="setting-row">
+          <label><span>最多借几手</span><input type="number" min={1} max={50} disabled={Boolean(state.hand) || maximum === ""} value={maximum || 10} onChange={(event) => setMaximum(event.target.value.replace(/\D/g, "").slice(0, 2))} /></label>
+          <label className="inline-check"><input type="checkbox" disabled={Boolean(state.hand)} checked={maximum === ""} onChange={(event) => setMaximum(event.target.checked ? "" : "10")} />不限</label>
+          {state.hand && <small>本手结束后可以修改借入上限</small>}
+        </div>
+        <div className="setting-row">
+          <label><span>下一次行动起</span><input type="number" min={10} max={120} value={seconds} onChange={(event) => setSeconds(Math.min(120, Math.max(10, Number(event.target.value) || 10)))} /></label>
+          <div className="time-presets">{[15, 20, 30, 60].map((value) => <button type="button" key={value} onClick={() => setSeconds(value)}>{value}秒</button>)}</div>
+        </div>
+        <label className="setting-toggle"><span><b>Outs与成牌概率</b><small>立即对所有玩家生效</small></span><input type="checkbox" aria-label="开启Outs与成牌概率" checked={outsEnabled} onChange={(event) => setOutsEnabled(event.target.checked)} /></label>
+        <button type="button" className="save-settings" onClick={() => send({
+          type: "update_settings",
+          settings: {
+            maxBorrowHands: state.hand ? state.settings.maxBorrowHands : maximumValue,
+            actionTimeoutSeconds: seconds,
+            outsEnabled,
+          },
+        })}>保存设置</button>
+      </div>
+    </details>
+  );
+}
+
 function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credentials; onLeave: () => void; onRoomEnded: () => void }) {
   const [state, setState] = useState<PlayerView | null>(null);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -515,7 +586,7 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
       socketRef.current = socket;
       socket.onopen = () => setConnection("online");
       socket.onmessage = (event) => {
-        const message = JSON.parse(event.data) as { type: string; state?: PlayerView; error?: string; chat?: Omit<ChatMessage, "receivedAt"> };
+        const message = JSON.parse(event.data) as { type: string; state?: PlayerView; error?: string; message?: string; chat?: Omit<ChatMessage, "receivedAt"> };
         if (message.type === "state" && message.state) setState(message.state);
         if (message.type === "chat" && message.chat) {
           const received = { ...message.chat, receivedAt: Date.now() };
@@ -524,6 +595,10 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
         }
         if (message.type === "left") onLeave();
         if (message.type === "room_ended") onRoomEnded();
+        if (message.type === "settings_updated") {
+          setNotice(message.message ?? "房主已更新牌局设置");
+          window.setTimeout(() => setNotice(""), 3200);
+        }
         if (message.type === "error") {
           setLeaving(false);
           setNotice(message.error ?? "操作失败");
@@ -557,6 +632,9 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
   const me = state?.players.find((player) => player.id === credentials.playerId);
   const isOwner = state?.ownerId === credentials.playerId;
   const activePlayerCount = state?.players.filter((player) => !player.sittingOut && player.stack > 0).length ?? 0;
+  const usedBorrowHands = me ? me.borrowCount + Math.floor(me.pendingBorrow / BORROW_UNIT) : 0;
+  const currentBorrowLimit = state?.settings.maxBorrowHands;
+  const borrowLimitReached = Boolean(me && currentBorrowLimit !== null && currentBorrowLimit !== undefined && usedBorrowHands >= currentBorrowLimit);
 
   function toggleChat() {
     setChatOpen((current) => {
@@ -635,18 +713,22 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
         <aside className="side-panel">
           <section className="my-stack-card">
             <span>我的可用筹码</span><strong>{me?.stack ?? 0}</strong>
-            <div><span>已借 {me?.borrowCount ?? 0} 手</span><span>共 {me?.borrowed ?? 0}</span></div>
-            <button onClick={() => send({ type: "borrow" })}>再借一手 <b>+200</b></button>
+            <div><span>已借 {usedBorrowHands}{state.settings.maxBorrowHands === null ? "" : `/${state.settings.maxBorrowHands}`} 手</span><span>共 {me?.borrowed ?? 0}</span></div>
+            <button disabled={borrowLimitReached} onClick={() => send({ type: "borrow" })}>{borrowLimitReached ? "已达到借入上限" : <>再借一手 <b>+200</b></>}</button>
             {me && me.pendingBorrow > 0 && <p>已申请，当前手牌结束后到账 +{me.pendingBorrow}</p>}
           </section>
+          <RulesCard settings={state.settings} />
           <OutsPanel state={state} meId={credentials.playerId} />
           <Ledger state={state} />
           {isOwner && (
-            <section className="host-controls">
-              <div><span>主持人控制</span><small>盲注 {state.smallBlind} / {state.bigBlind}</small></div>
-              <button className="start-button" disabled={Boolean(state.hand) || activePlayerCount < 2} onClick={() => send({ type: "start_hand" })}>{state.hand ? "本轮进行中" : "开始下一轮"}</button>
-              <button className="new-table-button" disabled={Boolean(state.hand)} onClick={() => { if (confirm("开新桌会清空当前桌账目，确定已经复制结算了吗？")) send({ type: "new_table" }); }}>结算后开新桌</button>
-            </section>
+            <>
+              <HostSettings key={`${state.settings.maxBorrowHands ?? "none"}:${state.settings.actionTimeoutSeconds}:${state.settings.outsEnabled}`} state={state} send={send} />
+              <section className="host-controls">
+                <div><span>主持人控制</span><small>固定盲注 {state.smallBlind} / {state.bigBlind}</small></div>
+                <button className="start-button" disabled={Boolean(state.hand) || activePlayerCount < 2} onClick={() => send({ type: "start_hand" })}>{state.hand ? "本轮进行中" : "开始下一轮"}</button>
+                <button className="new-table-button" disabled={Boolean(state.hand)} onClick={() => { if (confirm("开新桌会清空当前桌账目，确定已经复制结算了吗？")) send({ type: "new_table" }); }}>结算后开新桌</button>
+              </section>
+            </>
           )}
           <p className="fair-play">研究积分无现金价值 · 不可充值、提现或兑换</p>
         </aside>

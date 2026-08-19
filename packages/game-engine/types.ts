@@ -1,5 +1,18 @@
 export const BORROW_UNIT = 200;
 export const MAX_PLAYERS = 12;
+export const DEFAULT_ACTION_TIMEOUT_SECONDS = 20;
+
+export interface RoomSettings {
+  maxBorrowHands: number | null;
+  actionTimeoutSeconds: number;
+  outsEnabled: boolean;
+}
+
+export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
+  maxBorrowHands: null,
+  actionTimeoutSeconds: DEFAULT_ACTION_TIMEOUT_SECONDS,
+  outsEnabled: true,
+};
 
 export type Suit = "c" | "d" | "h" | "s";
 export type Rank = "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "T" | "J" | "Q" | "K" | "A";
@@ -90,6 +103,7 @@ export interface RoomState {
   dealerSeat: number | null;
   smallBlind: number;
   bigBlind: number;
+  settings: RoomSettings;
   status: "waiting" | "playing" | "ended";
   players: TablePlayer[];
   hand: HandState | null;
