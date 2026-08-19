@@ -3,12 +3,14 @@ import { z } from "zod";
 import {
   GameError,
   act,
+  actOnTimeout,
   addPlayer,
   borrowChips,
   createRoomState,
   endRoom,
   leaveTable,
   returnToTable,
+  revealLastHandCards,
   startHand,
   startNewTable,
   toPlayerView,
@@ -55,6 +57,7 @@ const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("call"), commandId: z.string().min(8).max(100) }),
   z.object({ type: z.literal("leave"), commandId: z.string().min(8).max(100) }),
   z.object({ type: z.literal("raise_to"), commandId: z.string().min(8).max(100), amount: z.number().int().positive() }),
+  z.object({ type: z.literal("show_cards"), commandId: z.string().min(8).max(100) }),
 ]);
 
 function json(data: unknown, status = 200): Response {
@@ -201,6 +204,20 @@ export class RoomObject extends DurableObject<Env> {
     }
   }
 
+  private async scheduleNextAlarm(state: RoomState): Promise<void> {
+    if (state.status === "ended") {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const actionDeadline = state.hand?.actionDeadlineAt ? Date.parse(state.hand.actionDeadlineAt) : Number.POSITIVE_INFINITY;
+    const owner = state.players.find((player) => player.id === state.ownerId);
+    const existing = await this.ctx.storage.get<number>("ownerDisconnectDeadline");
+    const ownerDeadline = owner?.connected ? Number.POSITIVE_INFINITY : (existing ?? Number.POSITIVE_INFINITY);
+    const next = Math.min(actionDeadline, ownerDeadline);
+    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(Date.now(), next));
+    else await this.ctx.storage.deleteAlarm();
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
@@ -218,7 +235,9 @@ export class RoomObject extends DurableObject<Env> {
           new Date().toISOString(),
         );
       });
-      await this.ctx.storage.setAlarm(Date.now() + 120_000);
+      const ownerDisconnectDeadline = Date.now() + 120_000;
+      await this.ctx.storage.put("ownerDisconnectDeadline", ownerDisconnectDeadline);
+      await this.ctx.storage.setAlarm(ownerDisconnectDeadline);
       return json({ ok: true });
     }
 
@@ -261,11 +280,12 @@ export class RoomObject extends DurableObject<Env> {
       this.ctx.acceptWebSocket(server, [`player:${playerId}`]);
       server.serializeAttachment({ playerId } satisfies SocketAttachment);
       if (state) {
-        if (playerId === state.ownerId) await this.ctx.storage.deleteAlarm();
+        if (playerId === state.ownerId) await this.ctx.storage.delete("ownerDisconnectDeadline");
         const result = returnToTable(state, playerId);
         this.saveResult(result);
         server.send(JSON.stringify({ type: "state", state: toPlayerView(result.state, playerId) }));
         this.broadcast(result.state);
+        await this.scheduleNextAlarm(result.state);
       }
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -279,8 +299,16 @@ export class RoomObject extends DurableObject<Env> {
     try {
       const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
       const command = commandSchema.parse(JSON.parse(raw));
-      const state = this.loadState();
+      let state = this.loadState();
       if (!state) throw new GameError("房间不存在", "ROOM_NOT_FOUND");
+      const deadline = state.hand?.actionDeadlineAt ? Date.parse(state.hand.actionDeadlineAt) : Number.POSITIVE_INFINITY;
+      if (state.hand && state.hand.actionSeat !== null && Date.now() >= deadline) {
+        const timeoutResult = actOnTimeout(state);
+        this.saveResult(timeoutResult);
+        state = timeoutResult.state;
+        this.broadcast(state);
+        await this.scheduleNextAlarm(state);
+      }
       if (this.isProcessed(command.commandId)) {
         socket.send(JSON.stringify({ type: "state", state: toPlayerView(state, attachment.playerId) }));
         return;
@@ -307,6 +335,7 @@ export class RoomObject extends DurableObject<Env> {
           result = leaveTable(state, attachment.playerId);
           break;
         case "raise_to": result = act(state, attachment.playerId, { type: "raiseTo", amount: command.amount }); break;
+        case "show_cards": result = revealLastHandCards(state, attachment.playerId); break;
       }
 
       this.ctx.storage.transactionSync(() => {
@@ -314,6 +343,7 @@ export class RoomObject extends DurableObject<Env> {
         this.markProcessed(command.commandId, attachment.playerId);
       });
       this.broadcast(result.state);
+      await this.scheduleNextAlarm(result.state);
       if (command.type === "leave") socket.send(JSON.stringify({ type: "left" }));
     } catch (error) {
       const messageText = error instanceof GameError ? error.message : error instanceof z.ZodError ? "消息格式不正确" : "操作失败，请重试";
@@ -335,8 +365,10 @@ export class RoomObject extends DurableObject<Env> {
         this.saveResult({ state });
         this.broadcast(state);
         if (attachment.playerId === state.ownerId) {
-          await this.ctx.storage.setAlarm(Date.now() + 120_000);
+          const deadline = Date.now() + 120_000;
+          await this.ctx.storage.put("ownerDisconnectDeadline", deadline);
         }
+        await this.scheduleNextAlarm(state);
       }
     }
   }
@@ -345,7 +377,22 @@ export class RoomObject extends DurableObject<Env> {
     const state = this.loadState();
     if (!state || state.status === "ended") return;
     const owner = state.players.find((player) => player.id === state.ownerId);
-    if (owner?.connected) return;
-    await this.finishRoom(state, "owner_timeout");
+    const ownerDeadline = await this.ctx.storage.get<number>("ownerDisconnectDeadline");
+    if (!owner?.connected && ownerDeadline && Date.now() >= ownerDeadline) {
+      await this.ctx.storage.delete("ownerDisconnectDeadline");
+      await this.finishRoom(state, "owner_timeout");
+      return;
+    }
+
+    let nextState = state;
+    const hand = state.hand;
+    const actionDeadline = hand?.actionDeadlineAt ? Date.parse(hand.actionDeadlineAt) : Number.POSITIVE_INFINITY;
+    if (hand && hand.actionSeat !== null && Date.now() >= actionDeadline) {
+      const result = actOnTimeout(state);
+      this.saveResult(result);
+      nextState = result.state;
+      this.broadcast(nextState);
+    }
+    await this.scheduleNextAlarm(nextState);
   }
 }

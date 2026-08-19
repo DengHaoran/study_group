@@ -16,6 +16,7 @@ import {
 } from "./types";
 
 const now = () => new Date().toISOString();
+export const ACTION_TIMEOUT_MS = 20_000;
 const clone = <T>(value: T): T => structuredClone(value);
 
 function randomId(prefix: string): string {
@@ -78,6 +79,9 @@ function setNextAction(state: RoomState, afterSeat: number): void {
   if (!state.hand) return;
   const pending = new Set(state.hand.pendingAction);
   state.hand.actionSeat = nextMatchingSeat(state, afterSeat, pending);
+  state.hand.actionDeadlineAt = state.hand.actionSeat === null
+    ? null
+    : new Date(Date.now() + ACTION_TIMEOUT_MS).toISOString();
 }
 
 function applyPendingBorrows(state: RoomState): BorrowRecord[] {
@@ -179,6 +183,7 @@ function finishHand(state: RoomState, uncontestedWinnerId?: string): BorrowRecor
     board,
     pots: potResults,
     revealedWinnerIds: [...revealedWinnerIds],
+    voluntarilyRevealedIds: [],
     players: state.hand.players.map((player) => ({
       playerId: player.playerId,
       holeCards: [...player.holeCards],
@@ -223,6 +228,7 @@ function dealNextStreet(state: RoomState): BorrowRecord[] {
   if (actionable.length <= 1) {
     state.hand.pendingAction = [];
     state.hand.actionSeat = null;
+    state.hand.actionDeadlineAt = null;
     return dealNextStreet(state);
   }
 
@@ -419,6 +425,7 @@ export function startHand(stateInput: RoomState, actorId: string): EngineResult 
     currentBet: 0,
     minRaise: state.bigBlind,
     actionSeat: null,
+    actionDeadlineAt: null,
     pendingAction: [],
     actedSinceFullRaise: [],
   };
@@ -499,15 +506,40 @@ export function act(stateInput: RoomState, playerId: string, action: PlayerActio
   return { state, borrowRecords };
 }
 
+export function actOnTimeout(stateInput: RoomState): EngineResult {
+  const hand = stateInput.hand;
+  if (!hand || hand.actionSeat === null) throw new GameError("当前没有等待操作的手牌", "NO_ACTION");
+  const actor = stateInput.players.find((player) => player.seat === hand.actionSeat);
+  if (!actor) throw new GameError("找不到当前行动玩家", "PLAYER_NOT_FOUND");
+  const handPlayer = hand.players.find((player) => player.playerId === actor.id);
+  if (!handPlayer) throw new GameError("玩家不在当前手牌中", "NOT_IN_HAND");
+  const toCall = Math.max(0, hand.currentBet - handPlayer.streetBet);
+  return act(stateInput, actor.id, { type: toCall === 0 ? "check" : "fold" });
+}
+
+export function revealLastHandCards(stateInput: RoomState, playerId: string): EngineResult {
+  const state = clone(stateInput);
+  if (state.hand || !state.lastResult) throw new GameError("当前没有可以亮出的上一手牌", "NO_LAST_HAND");
+  if (!state.lastResult.players.some((player) => player.playerId === playerId)) {
+    throw new GameError("你没有参与上一手", "NOT_IN_LAST_HAND");
+  }
+  const voluntarilyRevealedIds = state.lastResult.voluntarilyRevealedIds ?? [];
+  if (!voluntarilyRevealedIds.includes(playerId)) voluntarilyRevealedIds.push(playerId);
+  state.lastResult.voluntarilyRevealedIds = voluntarilyRevealedIds;
+  state.version += 1;
+  return { state };
+}
+
 export function toPlayerView(state: RoomState, playerId: string): PlayerView {
   const view = clone(state) as RoomState;
   const winnerIds = new Set(view.lastResult?.revealedWinnerIds ?? []);
+  const voluntaryIds = new Set(view.lastResult?.voluntarilyRevealedIds ?? []);
   const publicLastResult = view.lastResult ? {
     ...view.lastResult,
     players: view.lastResult.players.map((player) => ({
       ...player,
       winner: winnerIds.has(player.playerId),
-      holeCards: player.playerId === playerId || (view.lastResult?.showdown && winnerIds.has(player.playerId))
+      holeCards: player.playerId === playerId || voluntaryIds.has(player.playerId) || (view.lastResult?.showdown && winnerIds.has(player.playerId))
         ? player.holeCards
         : null,
     })),
@@ -515,6 +547,7 @@ export function toPlayerView(state: RoomState, playerId: string): PlayerView {
 
   if (!view.hand) return { ...view, hand: null, lastResult: publicLastResult };
   const { deck: _deck, players, ...publicHand } = view.hand;
+  void _deck;
   return {
     ...view,
     lastResult: publicLastResult,

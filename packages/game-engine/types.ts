@@ -39,6 +39,7 @@ export interface HandState {
   currentBet: number;
   minRaise: number;
   actionSeat: number | null;
+  actionDeadlineAt: string | null;
   pendingAction: string[];
   actedSinceFullRaise: string[];
 }
@@ -60,6 +61,7 @@ export interface HandResult {
   board: Card[];
   pots: PotResult[];
   revealedWinnerIds: string[];
+  voluntarilyRevealedIds: string[];
   players: LastHandPlayer[];
   showdown: boolean;
   dealerSeat: number;

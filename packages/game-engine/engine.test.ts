@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GameError, act, addPlayer, borrowChips, createRoomState, endRoom, evaluateBest, leaveTable, returnToTable, startHand, startNewTable, toPlayerView } from "./index";
+import { ACTION_TIMEOUT_MS, GameError, act, actOnTimeout, addPlayer, borrowChips, createRoomState, endRoom, evaluateBest, leaveTable, revealLastHandCards, returnToTable, startHand, startNewTable, toPlayerView } from "./index";
 
 function roomWithPlayers(count = 2) {
   let state = createRoomState({ id: "room-1", code: "ABC123", ownerId: "p1", ownerName: "房主" });
@@ -71,11 +71,13 @@ describe("牌局", () => {
   });
 
   it("单挑时庄家下小盲并先行动", () => {
+    const before = Date.now();
     const state = startHand(roomWithPlayers(2), "p1").state;
     expect(state.hand?.dealerSeat).toBe(0);
     expect(state.hand?.smallBlindSeat).toBe(0);
     expect(state.hand?.bigBlindSeat).toBe(1);
     expect(state.hand?.actionSeat).toBe(0);
+    expect(Date.parse(state.hand?.actionDeadlineAt ?? "")).toBeGreaterThanOrEqual(before + ACTION_TIMEOUT_MS);
   });
 
   it("所有人弃牌后把底池发给最后一人", () => {
@@ -86,6 +88,23 @@ describe("牌局", () => {
     state = act(state, secondId, { type: "fold" }).state;
     expect(state.hand).toBeNull();
     expect(state.players.reduce((sum, player) => sum + player.stack, 0)).toBe(600);
+  });
+
+  it("超时时需要跟注则自动弃牌", () => {
+    const state = actOnTimeout(startHand(roomWithPlayers(2), "p1").state).state;
+    expect(state.hand).toBeNull();
+    expect(state.lastResult?.players.find((player) => player.playerId === "p1")?.folded).toBe(true);
+  });
+
+  it("超时时无需跟注则自动过牌", () => {
+    const started = startHand(roomWithPlayers(3), "p1").state;
+    if (!started.hand) throw new Error("hand missing");
+    const actor = started.players.find((player) => player.seat === started.hand?.actionSeat)!;
+    const actorHand = started.hand.players.find((player) => player.playerId === actor.id)!;
+    started.hand.currentBet = actorHand.streetBet;
+    const state = actOnTimeout(started).state;
+    expect(state.hand?.players.find((player) => player.playerId === actor.id)?.folded).toBe(false);
+    expect(state.hand?.actionSeat).not.toBe(actor.seat);
   });
 
   it("拒绝低于最小额度的非全下加注", () => {
@@ -130,6 +149,20 @@ describe("牌局", () => {
     expect(state.lastResult?.showdown).toBe(false);
     const winnerView = toPlayerView(state, "p2");
     expect(winnerView.lastResult?.players.find((player) => player.playerId === "p1")?.holeCards).toBeNull();
+  });
+
+  it("上一手参与者可以主动亮牌，其他玩家随后可见", () => {
+    let state = startHand(roomWithPlayers(2), "p1").state;
+    state = act(state, "p1", { type: "fold" }).state;
+    expect(toPlayerView(state, "p2").lastResult?.players.find((player) => player.playerId === "p1")?.holeCards).toBeNull();
+    state = revealLastHandCards(state, "p1").state;
+    expect(toPlayerView(state, "p2").lastResult?.players.find((player) => player.playerId === "p1")?.holeCards).toHaveLength(2);
+    expect(state.lastResult?.voluntarilyRevealedIds).toContain("p1");
+  });
+
+  it("不能在新一手进行时亮出上一手牌", () => {
+    const state = startHand(roomWithPlayers(2), "p1").state;
+    expect(() => revealLastHandCards(state, "p1")).toThrowError(/没有可以亮出的/);
   });
 
   it("房间中途结束时退回本手投入并取消待到账借码", () => {

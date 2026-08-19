@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import type { Card as CardValue, PlayerView, RoomResult } from "../packages/game-engine";
 
 interface Credentials {
@@ -193,7 +193,11 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
   const toCall = meHand && state.hand ? Math.max(0, state.hand.currentBet - meHand.streetBet) : 0;
   const minimumRaise = state.hand ? state.hand.currentBet + state.hand.minRaise : 0;
   const maximumRaise = me && meHand ? me.stack + meHand.streetBet : 0;
-  const [raiseAmount, setRaiseAmount] = useState(String(minimumRaise));
+  const actionKey = `${state.hand?.id ?? "none"}:${state.hand?.street ?? "none"}:${state.hand?.actionSeat ?? "none"}`;
+  const [raiseDraft, setRaiseDraft] = useState({ key: actionKey, value: "" });
+  const raiseAmount = raiseDraft.key === actionKey ? raiseDraft.value : "";
+  const setRaiseAmount = (value: string) => setRaiseDraft({ key: actionKey, value });
+  const [clockNow, setClockNow] = useState(0);
   const raiseValue = Number(raiseAmount);
   const currentBet = state.hand?.currentBet ?? 0;
   const minimumAllowedRaise = Math.min(minimumRaise, maximumRaise);
@@ -202,18 +206,26 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
     && raiseValue > currentBet
     && raiseValue <= maximumRaise
     && (raiseValue >= minimumRaise || raiseValue === maximumRaise);
+  const raiseIsReopened = Boolean(meHand && !state.hand?.actedSinceFullRaise.includes(meId));
+  const canRaise = isMyTurn && raiseIsReopened && maximumRaise > currentBet;
+  const actionDeadline = state.hand?.actionDeadlineAt ? Date.parse(state.hand.actionDeadlineAt) : null;
+  const secondsLeft = actionDeadline === null ? null : clockNow === 0 ? 20 : Math.max(0, Math.ceil((actionDeadline - clockNow) / 1000));
+  const lastMe = state.lastResult?.players.find((player) => player.playerId === meId);
+  const canShowCards = Boolean(state.lastResult && !state.hand && lastMe?.holeCards && !lastMe.winner
+    && !(state.lastResult.voluntarilyRevealedIds ?? []).includes(meId));
 
   useEffect(() => {
-    setRaiseAmount(String(Math.min(maximumRaise, Math.max(minimumRaise, 1))));
-  }, [minimumRaise, maximumRaise]);
+    if (actionDeadline === null) return;
+    const timer = window.setInterval(() => setClockNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [actionDeadline]);
 
-  function normalizeRaiseInput() {
-    if (maximumRaise <= currentBet) return;
-    let next = Number(raiseAmount);
-    if (!Number.isFinite(next)) next = minimumAllowedRaise;
-    next = Math.min(maximumRaise, Math.max(currentBet + 1, Math.trunc(next)));
-    if (next < minimumRaise && next !== maximumRaise) next = minimumAllowedRaise;
-    setRaiseAmount(String(next));
+  function choosePotRaise(fraction: number) {
+    if (!meHand || !canRaise) return;
+    const potAfterCall = pot + toCall;
+    const target = meHand.streetBet + toCall + Math.ceil(potAfterCall * fraction);
+    const legalTarget = Math.min(maximumRaise, Math.max(minimumAllowedRaise, target));
+    setRaiseAmount(String(legalTarget));
   }
 
   return (
@@ -253,6 +265,7 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
                     <strong>{player.stack}</strong>
                     {player.pendingBorrow > 0 && <em>+{player.pendingBorrow} 待到账</em>}
                     {handPlayer && "winner" in handPlayer && handPlayer.winner && <em className="winner-label">赢家</em>}
+                    {handPlayer?.folded && <em className="folded-label">已弃牌</em>}
                     {player.seat === dealerSeat && <b className="position-badge dealer">滴勒</b>}
                     {player.seat === smallBlindSeat && <b className="position-badge blind">小瞎</b>}
                     {player.seat === bigBlindSeat && <b className="position-badge blind big">大瞎</b>}
@@ -268,6 +281,7 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
       <div className="action-dock">
         <div className="turn-message">
           {state.hand ? (isMyTurn ? <><span className="pulse-dot" />轮到你了</> : `等待 ${state.players.find((player) => player.seat === state.hand?.actionSeat)?.name ?? "其他玩家"} 操作`) : "等待房主开始下一手"}
+          {state.hand && secondsLeft !== null && <strong className={secondsLeft <= 5 ? "turn-clock urgent" : "turn-clock"}>{secondsLeft}s</strong>}
         </div>
         {isMyTurn ? (
           <div className="action-buttons">
@@ -284,20 +298,28 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
                   max={maximumRaise}
                   value={raiseAmount}
                   aria-invalid={!raiseIsValid}
+                  placeholder="输入筹码"
                   onChange={(event) => {
                     const raw = event.target.value;
                     if (!/^\d*$/.test(raw)) return;
                     if (raw === "") return setRaiseAmount("");
                     setRaiseAmount(String(Math.min(Number(raw), maximumRaise)));
                   }}
-                  onBlur={normalizeRaiseInput}
                 />
                 <small>{maximumRaise > currentBet ? `可加到 ${minimumAllowedRaise}–${maximumRaise}` : "筹码不足，无法加注"}</small>
               </label>
-              <button className="action gold" disabled={!raiseIsValid} onClick={() => send({ type: "raise_to", amount: raiseValue })}>加到 {raiseIsValid ? raiseValue : "—"}</button>
+              <div className="raise-presets" aria-label="快捷加注">
+                <button disabled={!canRaise} onClick={() => choosePotRaise(1 / 3)}>1/3池</button>
+                <button disabled={!canRaise} onClick={() => choosePotRaise(1 / 2)}>半池</button>
+                <button disabled={!canRaise} onClick={() => choosePotRaise(1)}>满池</button>
+                <button disabled={!canRaise} onClick={() => setRaiseAmount(String(maximumRaise))}>全下</button>
+              </div>
+              <button className="action gold" disabled={!raiseIsValid || !canRaise} onClick={() => send({ type: "raise_to", amount: raiseValue })}>加到 {raiseIsValid ? raiseValue : "—"}</button>
             </div>
           </div>
-        ) : <div className="action-placeholder">{state.lastResult && !state.hand ? "上一手结果已保留，等待房主开始下一手" : meHand?.folded ? "本轮已退出，休息一下" : "操作会在轮到你时出现"}</div>}
+        ) : <div className="action-placeholder">{canShowCards
+          ? <button className="show-cards-button" onClick={() => send({ type: "show_cards" })}>主动亮出上一手牌</button>
+          : state.lastResult && !state.hand ? "上一手结果已保留，等待房主开始下一手" : meHand?.folded ? "本轮已退出，休息一下" : "操作会在轮到你时出现"}</div>}
       </div>
     </div>
   );
@@ -470,28 +492,34 @@ export function StudyGroupApp() {
   }, []);
 
   useEffect(() => {
-    void refreshStatus();
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get("room")?.toUpperCase() ?? "";
-    const intentionallyLeft = params.get("left") === "1";
-    setInitialCode(code);
-    if (code) {
-      const currentKey = sessionKey(code);
-      const oldKey = legacySessionKey(code);
-      const saved = localStorage.getItem(currentKey) ?? localStorage.getItem(oldKey);
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved) as Credentials;
-          localStorage.setItem(currentKey, saved);
-          localStorage.removeItem(oldKey);
-          setRememberedCredentials(parsed);
-          if (!intentionallyLeft) setCredentials(parsed);
-        } catch {
-          localStorage.removeItem(currentKey);
-          localStorage.removeItem(oldKey);
+    const statusTimer = window.setTimeout(() => void refreshStatus(), 0);
+    const identityTimer = window.setTimeout(() => {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get("room")?.toUpperCase() ?? "";
+      const intentionallyLeft = params.get("left") === "1";
+      setInitialCode(code);
+      if (code) {
+        const currentKey = sessionKey(code);
+        const oldKey = legacySessionKey(code);
+        const saved = localStorage.getItem(currentKey) ?? localStorage.getItem(oldKey);
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved) as Credentials;
+            localStorage.setItem(currentKey, saved);
+            localStorage.removeItem(oldKey);
+            setRememberedCredentials(parsed);
+            if (!intentionallyLeft) setCredentials(parsed);
+          } catch {
+            localStorage.removeItem(currentKey);
+            localStorage.removeItem(oldKey);
+          }
         }
       }
-    }
+    }, 0);
+    return () => {
+      window.clearTimeout(statusTimer);
+      window.clearTimeout(identityTimer);
+    };
   }, [refreshStatus]);
 
   const connected = useCallback((nextCredentials: Credentials) => {
