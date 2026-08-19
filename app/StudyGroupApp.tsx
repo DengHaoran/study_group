@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, chatGraphemeCount, truncateChatText } from "../packages/game-engine";
 import type { Card as CardValue, PlayerView, RoomResult } from "../packages/game-engine";
 
 interface Credentials {
@@ -10,6 +11,15 @@ interface Credentials {
 }
 
 type ConnectionState = "connecting" | "online" | "offline";
+
+interface ChatMessage {
+  id: string;
+  playerId: string;
+  playerName: string;
+  text: string;
+  sentAt: number;
+  receivedAt: number;
+}
 
 const suitMap = {
   c: { symbol: "♣", className: "black" },
@@ -177,7 +187,7 @@ function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }:
   );
 }
 
-function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string; send: (message: Record<string, unknown>) => void }) {
+function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView; meId: string; send: (message: Record<string, unknown>) => void; chatMessages: ChatMessage[] }) {
   const displayedPlayers = state.hand?.players ?? state.lastResult?.players ?? [];
   const handPlayers = new Map(displayedPlayers.map((player) => [player.playerId, player]));
   const displayedBoard = state.hand?.board ?? state.lastResult?.board ?? [];
@@ -198,6 +208,7 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
   const raiseAmount = raiseDraft.key === actionKey ? raiseDraft.value : "";
   const setRaiseAmount = (value: string) => setRaiseDraft({ key: actionKey, value });
   const [clockNow, setClockNow] = useState(0);
+  const [chatNow, setChatNow] = useState(0);
   const raiseValue = Number(raiseAmount);
   const currentBet = state.hand?.currentBet ?? 0;
   const minimumAllowedRaise = Math.min(minimumRaise, maximumRaise);
@@ -219,6 +230,18 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
     const timer = window.setInterval(() => setClockNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [actionDeadline]);
+
+  useEffect(() => {
+    if (chatMessages.length === 0) return;
+    const timer = window.setInterval(() => setChatNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [chatMessages.length]);
+
+  const latestVisibleChat = new Map<string, ChatMessage>();
+  for (const message of chatMessages) {
+    const visibleNow = chatNow === 0 ? message.receivedAt : chatNow;
+    if (visibleNow - message.receivedAt < 5_000) latestVisibleChat.set(message.playerId, message);
+  }
 
   function choosePotRaise(fraction: number) {
     if (!meHand || !canRaise) return;
@@ -250,10 +273,12 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
               const x = 50 + Math.cos(angle) * 43;
               const y = 50 + Math.sin(angle) * 44;
               const handPlayer = handPlayers.get(player.id);
+              const chatMessage = latestVisibleChat.get(player.id);
               const isActing = state.hand?.actionSeat === player.seat;
               const style = { "--seat-x": `${x}%`, "--seat-y": `${y}%` } as CSSProperties;
               return (
                 <div key={player.id} className={`player-seat ${player.id === meId ? "is-me" : ""} ${isActing ? "is-acting" : ""} ${handPlayer?.folded ? "is-folded" : ""} ${handPlayer && "winner" in handPlayer && handPlayer.winner ? "is-winner" : ""}`} style={style}>
+                  {chatMessage && <div className={`seat-chat-bubble ${x > 62 ? "bubble-left" : ""}`}>{chatMessage.text}</div>}
                   <div className="hole-cards">
                     {handPlayer && (handPlayer.holeCards
                       ? handPlayer.holeCards.map((card, index) => <PlayingCard key={index} value={card} small />)
@@ -325,6 +350,45 @@ function StrategyTable({ state, meId, send }: { state: PlayerView; meId: string;
   );
 }
 
+function ChatDialog({ open, unread, messages, value, onToggle, onChange, onSend }: {
+  open: boolean;
+  unread: number;
+  messages: ChatMessage[];
+  value: string;
+  onToggle: () => void;
+  onChange: (value: string) => void;
+  onSend: () => void;
+}) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+  }, [messages, open]);
+
+  return (
+    <div className={`chat-widget ${open ? "is-open" : ""}`}>
+      {open && <section className="chat-dialog" aria-label="小组聊天">
+        <header><div><strong>小组聊天</strong><small>不保存聊天记录</small></div><button onClick={onToggle} aria-label="关闭聊天">×</button></header>
+        <div className="chat-list" ref={listRef}>
+          {messages.length === 0 ? <p>还没有消息，打个招呼吧</p> : messages.map((message) => (
+            <div className="chat-message" key={message.id}><strong>{message.playerName}</strong><span>{message.text}</span></div>
+          ))}
+        </div>
+        <div className="chat-emojis" aria-label="快捷表情">
+          {CHAT_EMOJIS.map((emoji) => <button key={emoji.label} title={emoji.label} aria-label={emoji.label} onClick={() => onChange(truncateChatText(value + emoji.value))}>{emoji.value}</button>)}
+        </div>
+        <form className="chat-compose" onSubmit={(event) => { event.preventDefault(); onSend(); }}>
+          <input value={value} onChange={(event) => onChange(truncateChatText(event.target.value))} placeholder="说点什么…" aria-label="聊天消息" />
+          <span>{chatGraphemeCount(value)}/{CHAT_MAX_GRAPHEMES}</span>
+          <button disabled={value.trim().length === 0}>发送</button>
+        </form>
+      </section>}
+      {!open && <button className="chat-toggle" onClick={onToggle}>聊天{unread > 0 && <b>{Math.min(unread, 99)}</b>}</button>}
+    </div>
+  );
+}
+
 function Ledger({ state }: { state: PlayerView }) {
   const handMap = new Map(state.hand?.players.map((player) => [player.playerId, player]) ?? []);
   return (
@@ -354,6 +418,12 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [notice, setNotice] = useState("");
   const [leaving, setLeaving] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatUnread, setChatUnread] = useState(0);
+  const [chatText, setChatText] = useState("");
+  const chatOpenRef = useRef(false);
+  const lastChatSentAtRef = useRef(0);
   const socketRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -367,8 +437,13 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
       socketRef.current = socket;
       socket.onopen = () => setConnection("online");
       socket.onmessage = (event) => {
-        const message = JSON.parse(event.data) as { type: string; state?: PlayerView; error?: string };
+        const message = JSON.parse(event.data) as { type: string; state?: PlayerView; error?: string; chat?: Omit<ChatMessage, "receivedAt"> };
         if (message.type === "state" && message.state) setState(message.state);
+        if (message.type === "chat" && message.chat) {
+          const received = { ...message.chat, receivedAt: Date.now() };
+          setChatMessages((current) => [...current, received].slice(-50));
+          if (!chatOpenRef.current) setChatUnread((current) => current + 1);
+        }
         if (message.type === "left") onLeave();
         if (message.type === "room_ended") onRoomEnded();
         if (message.type === "error") {
@@ -394,15 +469,40 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
   const send = useCallback((message: Record<string, unknown>) => {
     if (socketRef.current?.readyState !== WebSocket.OPEN) {
       setNotice("正在重新连接，请稍等");
-      return;
+      return false;
     }
     socketRef.current.send(JSON.stringify({ ...message, commandId: makeCommandId() }));
+    return true;
   }, []);
 
   const inviteUrl = typeof window === "undefined" ? "" : `${window.location.origin}/?room=${credentials.code}`;
   const me = state?.players.find((player) => player.id === credentials.playerId);
   const isOwner = state?.ownerId === credentials.playerId;
   const activePlayerCount = state?.players.filter((player) => !player.sittingOut && player.stack > 0).length ?? 0;
+
+  function toggleChat() {
+    setChatOpen((current) => {
+      const next = !current;
+      chatOpenRef.current = next;
+      if (next) setChatUnread(0);
+      return next;
+    });
+  }
+
+  function sendChat() {
+    const text = chatText.trim();
+    if (!text) return;
+    const sentAt = Date.now();
+    if (sentAt - lastChatSentAtRef.current < 1_000) {
+      setNotice("发得太快了，请稍等一下");
+      window.setTimeout(() => setNotice(""), 1800);
+      return;
+    }
+    if (send({ type: "chat", text })) {
+      lastChatSentAtRef.current = sentAt;
+      setChatText("");
+    }
+  }
 
   async function copyInvite() {
     await navigator.clipboard.writeText(`博弈论学术研讨会：${inviteUrl}\n小组码：${credentials.code}`);
@@ -453,7 +553,7 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
       </header>
 
       <div className="game-layout">
-        <StrategyTable state={state} meId={credentials.playerId} send={send} />
+        <StrategyTable state={state} meId={credentials.playerId} send={send} chatMessages={chatMessages} />
         <aside className="side-panel">
           <section className="my-stack-card">
             <span>我的可用筹码</span><strong>{me?.stack ?? 0}</strong>
@@ -472,6 +572,7 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
           <p className="fair-play">研究积分无现金价值 · 不可充值、提现或兑换</p>
         </aside>
       </div>
+      <ChatDialog open={chatOpen} unread={chatUnread} messages={chatMessages} value={chatText} onToggle={toggleChat} onChange={setChatText} onSend={sendChat} />
     </main>
   );
 }

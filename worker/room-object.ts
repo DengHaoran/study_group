@@ -2,10 +2,13 @@ import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import {
   GameError,
+  CHAT_MAX_GRAPHEMES,
   act,
   actOnTimeout,
   addPlayer,
   borrowChips,
+  chatGraphemeCount,
+  hasOnlyAllowedChatEmoji,
   createRoomState,
   endRoom,
   leaveTable,
@@ -35,6 +38,14 @@ interface SocketAttachment {
   playerId: string;
 }
 
+interface ChatMessage {
+  id: string;
+  playerId: string;
+  playerName: string;
+  text: string;
+  sentAt: number;
+}
+
 const createSchema = z.object({
   code: z.string().length(6),
   ownerId: z.string().min(1),
@@ -58,6 +69,7 @@ const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("leave"), commandId: z.string().min(8).max(100) }),
   z.object({ type: z.literal("raise_to"), commandId: z.string().min(8).max(100), amount: z.number().int().positive() }),
   z.object({ type: z.literal("show_cards"), commandId: z.string().min(8).max(100) }),
+  z.object({ type: z.literal("chat"), commandId: z.string().min(8).max(100), text: z.string().max(160) }),
 ]);
 
 function json(data: unknown, status = 200): Response {
@@ -71,6 +83,8 @@ async function sha256(value: string): Promise<string> {
 }
 
 export class RoomObject extends DurableObject<Env> {
+  private readonly lastChatAt = new Map<string, number>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.ctx.blockConcurrencyWhile(async () => {
@@ -204,6 +218,13 @@ export class RoomObject extends DurableObject<Env> {
     }
   }
 
+  private broadcastChat(message: ChatMessage): void {
+    const payload = JSON.stringify({ type: "chat", chat: message });
+    for (const socket of this.ctx.getWebSockets()) {
+      try { socket.send(payload); } catch { /* socket closed */ }
+    }
+  }
+
   private async scheduleNextAlarm(state: RoomState): Promise<void> {
     if (state.status === "ended") {
       await this.ctx.storage.deleteAlarm();
@@ -308,6 +329,21 @@ export class RoomObject extends DurableObject<Env> {
         state = timeoutResult.state;
         this.broadcast(state);
         await this.scheduleNextAlarm(state);
+      }
+      if (command.type === "chat") {
+        const player = state.players.find((candidate) => candidate.id === attachment.playerId);
+        if (!player || player.sittingOut) throw new GameError("当前不能发送消息", "CHAT_NOT_ALLOWED");
+        const text = command.text.trim();
+        if (!text) throw new GameError("消息不能为空", "EMPTY_CHAT");
+        if (chatGraphemeCount(text) > CHAT_MAX_GRAPHEMES) throw new GameError("消息不能超过20个字", "CHAT_TOO_LONG");
+        if (!hasOnlyAllowedChatEmoji(text)) throw new GameError("只能使用聊天框提供的六种表情", "CHAT_EMOJI_NOT_ALLOWED");
+        const sentAt = Date.now();
+        if (sentAt - (this.lastChatAt.get(player.id) ?? 0) < 1_000) {
+          throw new GameError("发得太快了，请稍等一下", "CHAT_RATE_LIMIT");
+        }
+        this.lastChatAt.set(player.id, sentAt);
+        this.broadcastChat({ id: command.commandId, playerId: player.id, playerName: player.name, text, sentAt });
+        return;
       }
       if (this.isProcessed(command.commandId)) {
         socket.send(JSON.stringify({ type: "state", state: toPlayerView(state, attachment.playerId) }));
