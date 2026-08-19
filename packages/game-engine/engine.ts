@@ -23,6 +23,10 @@ function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
 }
 
+export function normalizePlayerName(name: string): string {
+  return name.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");
+}
+
 function playerById(state: RoomState, playerId: string): TablePlayer {
   const player = state.players.find((candidate) => candidate.id === playerId);
   if (!player) throw new GameError("找不到玩家", "PLAYER_NOT_FOUND");
@@ -285,11 +289,11 @@ export function createRoomState(input: { id: string; code: string; ownerId: stri
 
 export function addPlayer(stateInput: RoomState, input: { id: string; name: string }): EngineResult {
   const state = clone(stateInput);
-  const normalizedName = input.name.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");
+  const normalizedName = normalizePlayerName(input.name);
   if (state.players.some((player) => player.id === input.id)) {
     throw new GameError("玩家 ID 已存在，请重新加入", "PLAYER_ID_CONFLICT");
   }
-  if (state.players.some((player) => player.name.normalize("NFKC").trim().toLocaleLowerCase("zh-CN") === normalizedName)) {
+  if (state.players.some((player) => normalizePlayerName(player.name) === normalizedName)) {
     throw new GameError("该昵称已有人使用，请换一个昵称", "PLAYER_NAME_CONFLICT");
   }
   if (state.players.length >= MAX_PLAYERS) throw new GameError("房间已满", "ROOM_FULL");
@@ -315,6 +319,17 @@ export function addPlayer(stateInput: RoomState, input: { id: string; name: stri
       status: "applied", requestedAt: now(), appliedAt: now(),
     }],
   };
+}
+
+export function reclaimPlayerByName(stateInput: RoomState, name: string): EngineResult {
+  const state = clone(stateInput);
+  const player = state.players.find((candidate) => normalizePlayerName(candidate.name) === normalizePlayerName(name));
+  if (!player) throw new GameError("找不到这个昵称的原身份", "PLAYER_NAME_NOT_FOUND");
+  if (player.connected) throw new GameError("这个昵称当前仍在线，不能重复进入", "PLAYER_NAME_ACTIVE");
+  player.sittingOut = false;
+  player.connected = false;
+  state.version += 1;
+  return { state };
 }
 
 export function borrowChips(stateInput: RoomState, playerId: string, commandId: string): EngineResult {
@@ -359,6 +374,15 @@ export function leaveTable(stateInput: RoomState, playerId: string): EngineResul
 
   state.version += 1;
   return { state, borrowRecords };
+}
+
+export function disconnectPlayer(stateInput: RoomState, playerId: string): EngineResult {
+  const state = clone(stateInput);
+  const player = playerById(state, playerId);
+  player.connected = false;
+  if (playerId !== state.ownerId) player.sittingOut = true;
+  state.version += 1;
+  return { state };
 }
 
 export function returnToTable(stateInput: RoomState, playerId: string): EngineResult {

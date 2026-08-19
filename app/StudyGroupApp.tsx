@@ -100,6 +100,7 @@ function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }:
   const [mode, setMode] = useState<"create" | "join">(initialCode ? "join" : "create");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const arrivedByInvite = initialCode.length === 6;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -164,7 +165,7 @@ function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }:
           {mode === "create" && serviceStatus.active && <div className="active-room-notice"><strong>当前已有学习小组进行中</strong><span>暂时不能创建新的小组；拿到小组码的成员仍可正常加入。</span></div>}
           <div className="entry-heading">
             <span className="mini-cards"><i>Σ</i><i>Δ</i></span>
-            <div><h2>{mode === "create" ? "谁来主持本次研讨？" : "学习小组给你留了位置"}</h2><p>{mode === "create" ? "填个昵称，十秒建立小组" : "输入组员发来的小组码"}</p></div>
+            <div><h2>{mode === "create" ? "谁来主持本次研讨？" : "学习小组给你留了位置"}</h2><p>{mode === "create" ? "填个昵称，十秒建立小组" : arrivedByInvite ? "小组码已自动填写，只需输入昵称" : "输入组员发来的小组码"}</p></div>
           </div>
           <label>
             <span>你的昵称</span>
@@ -173,7 +174,7 @@ function Landing({ initialCode, resumeCredentials, serviceStatus, onConnected }:
           {mode === "join" && (
             <label>
               <span>六位小组码</span>
-              <input className="code-input" value={code} onChange={(event) => setCode(event.target.value.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 6))} placeholder="ABC123" autoCapitalize="characters" />
+              <input className="code-input" value={code} readOnly={arrivedByInvite} onChange={(event) => setCode(event.target.value.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 6))} placeholder="ABC123" autoCapitalize="characters" />
             </label>
           )}
           {error && <p className="form-error">{error}</p>}
@@ -647,5 +648,5 @@ export function StudyGroupApp() {
 
   return credentials
     ? <GameRoom credentials={credentials} onLeave={leave} onRoomEnded={roomEnded} />
-    : <Landing initialCode={initialCode} resumeCredentials={rememberedCredentials?.code === initialCode ? rememberedCredentials : null} serviceStatus={serviceStatus} onConnected={connected} />;
+    : <Landing key={initialCode || "entry"} initialCode={initialCode} resumeCredentials={rememberedCredentials?.code === initialCode ? rememberedCredentials : null} serviceStatus={serviceStatus} onConnected={connected} />;
 }

@@ -126,7 +126,10 @@ const worker = {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ playerId, name, tokenHash }),
           });
-          if (response.ok) return Response.json({ code, playerId, token });
+          if (response.ok) {
+            const joined = await response.json() as { playerId?: string };
+            return Response.json({ code, playerId: joined.playerId ?? playerId, token });
+          }
           const error = await response.clone().json().catch(() => null) as { code?: string } | null;
           if (response.status === 409 && error?.code === "PLAYER_ID_CONFLICT") continue;
           return response;

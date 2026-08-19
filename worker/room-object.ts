@@ -10,8 +10,11 @@ import {
   chatGraphemeCount,
   hasOnlyAllowedChatEmoji,
   createRoomState,
+  disconnectPlayer,
   endRoom,
   leaveTable,
+  normalizePlayerName,
+  reclaimPlayerByName,
   returnToTable,
   revealLastHandCards,
   startHand,
@@ -267,11 +270,18 @@ export class RoomObject extends DurableObject<Env> {
       if (!state || state.status === "ended") return json({ error: "学习小组已经结束" }, 410);
       const input = joinSchema.parse(await request.json());
       let result: EngineResult;
+      let actualPlayerId = input.playerId;
       try {
-        result = addPlayer(state, { id: input.playerId, name: input.name });
+        const existing = state.players.find((player) => normalizePlayerName(player.name) === normalizePlayerName(input.name));
+        if (existing) {
+          result = reclaimPlayerByName(state, input.name);
+          actualPlayerId = existing.id;
+        } else {
+          result = addPlayer(state, { id: input.playerId, name: input.name });
+        }
       } catch (error) {
         if (error instanceof GameError) {
-          const status = error.code === "PLAYER_ID_CONFLICT" || error.code === "PLAYER_NAME_CONFLICT" ? 409 : 400;
+          const status = error.code === "PLAYER_ID_CONFLICT" || error.code === "PLAYER_NAME_CONFLICT" || error.code === "PLAYER_NAME_ACTIVE" ? 409 : 400;
           return json({ error: error.message, code: error.code }, status);
         }
         throw error;
@@ -280,13 +290,13 @@ export class RoomObject extends DurableObject<Env> {
         this.writeResult(result);
         this.ctx.storage.sql.exec(
           "INSERT OR REPLACE INTO sessions (player_id, token_hash, created_at) VALUES (?, ?, ?)",
-          input.playerId,
+          actualPlayerId,
           input.tokenHash,
           new Date().toISOString(),
         );
       });
       this.broadcast(result.state);
-      return json({ ok: true });
+      return json({ ok: true, playerId: actualPlayerId });
     }
 
     if (url.pathname === "/internal/ws") {
@@ -390,20 +400,23 @@ export class RoomObject extends DurableObject<Env> {
 
   async webSocketClose(socket: WebSocket): Promise<void> {
     const attachment = socket.deserializeAttachment() as SocketAttachment | null;
-    const state = this.loadState();
+    let state = this.loadState();
     if (!attachment || !state) return;
     const stillConnected = this.ctx.getWebSockets(`player:${attachment.playerId}`).some((candidate) => candidate !== socket);
     if (!stillConnected) {
       const player = state.players.find((candidate) => candidate.id === attachment.playerId);
       if (player?.connected) {
-        player.connected = false;
-        state.version += 1;
-        this.saveResult({ state });
-        this.broadcast(state);
         if (attachment.playerId === state.ownerId) {
+          player.connected = false;
+          state.version += 1;
           const deadline = Date.now() + 120_000;
           await this.ctx.storage.put("ownerDisconnectDeadline", deadline);
+        } else {
+          const result = disconnectPlayer(state, attachment.playerId);
+          state = result.state;
         }
+        this.saveResult({ state });
+        this.broadcast(state);
         await this.scheduleNextAlarm(state);
       }
     }

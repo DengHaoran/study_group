@@ -17,6 +17,8 @@ test("build contains the finished study group site", async () => {
   assert.match(app, /再借一手/);
   assert.match(app, /最多同时参与/);
   assert.match(app, /最近五次研讨结果/);
+  assert.match(app, /小组码已自动填写，只需输入昵称/);
+  assert.match(app, /key=\{initialCode \|\| "entry"\}/);
   assert.match(app, /滴勒/);
   assert.match(app, /小瞎/);
   assert.match(app, /大瞎/);

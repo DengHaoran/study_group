@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ACTION_TIMEOUT_MS, GameError, act, actOnTimeout, addPlayer, borrowChips, createRoomState, endRoom, evaluateBest, leaveTable, revealLastHandCards, returnToTable, startHand, startNewTable, toPlayerView } from "./index";
+import { ACTION_TIMEOUT_MS, GameError, act, actOnTimeout, addPlayer, borrowChips, createRoomState, disconnectPlayer, endRoom, evaluateBest, leaveTable, reclaimPlayerByName, revealLastHandCards, returnToTable, startHand, startNewTable, toPlayerView } from "./index";
 
 function roomWithPlayers(count = 2) {
   let state = createRoomState({ id: "room-1", code: "ABC123", ownerId: "p1", ownerName: "房主" });
@@ -62,6 +62,17 @@ describe("牌局", () => {
   it("拒绝房间内重复昵称并统一全角半角比较", () => {
     const state = roomWithPlayers(2);
     expect(() => addPlayer(state, { id: "p3", name: "玩家２" })).toThrowError(/昵称已有人使用/);
+  });
+
+  it("离线玩家可以只凭同一昵称找回原身份和筹码", () => {
+    let state = borrowChips(roomWithPlayers(2), "p2", "before-name-reclaim").state;
+    state = leaveTable(state, "p2").state;
+    state = reclaimPlayerByName(state, "玩家２").state;
+    expect(state.players[1]).toMatchObject({ id: "p2", stack: 400, borrowed: 400, sittingOut: false, connected: false });
+  });
+
+  it("不能用同名顶掉仍在线的玩家", () => {
+    expect(() => reclaimPlayerByName(roomWithPlayers(2), "玩家2")).toThrowError(/当前仍在线/);
   });
 
   it("允许 12 人入座并拒绝第 13 人", () => {
@@ -188,5 +199,31 @@ describe("牌局", () => {
     expect(state.hand).toBeNull();
     expect(state.players[0].sittingOut).toBe(true);
     expect(state.players.reduce((sum, player) => sum + player.stack, 0)).toBe(400);
+  });
+
+  it("普通玩家掉线后保留当前手牌身份，但下一手自动暂离", () => {
+    let state = startHand(roomWithPlayers(3), "p1").state;
+    const before = state.hand?.players.find((player) => player.playerId === "p2");
+    const holeCards = before?.holeCards;
+
+    state = disconnectPlayer(state, "p2").state;
+
+    const during = state.hand?.players.find((player) => player.playerId === "p2");
+    expect(state.players[1]).toMatchObject({ connected: false, sittingOut: true });
+    expect(during).toMatchObject({ folded: false });
+    expect(during?.holeCards).toEqual(holeCards);
+
+    while (state.hand) {
+      state = actOnTimeout(state).state;
+    }
+    const next = startHand(state, "p1").state;
+    expect(next.hand?.players.some((player) => player.playerId === "p2")).toBe(false);
+  });
+
+  it("普通玩家重连后自动恢复入座", () => {
+    let state = disconnectPlayer(roomWithPlayers(3), "p2").state;
+    state = returnToTable(state, "p2").state;
+    expect(state.players[1]).toMatchObject({ connected: true, sittingOut: false });
+    expect(startHand(state, "p1").state.hand?.players.some((player) => player.playerId === "p2")).toBe(true);
   });
 });
