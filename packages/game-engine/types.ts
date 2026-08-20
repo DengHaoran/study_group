@@ -29,6 +29,7 @@ export interface TablePlayer {
   pendingBorrow: number;
   connected: boolean;
   sittingOut: boolean;
+  manualSittingOut: boolean;
 }
 
 export interface HandPlayer {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ACTION_TIMEOUT_MS, DEFAULT_ROOM_SETTINGS, GameError, act, actOnTimeout, addPlayer, borrowChips, createRoomState, disconnectPlayer, endRoom, evaluateBest, leaveTable, normalizeRoomState, reclaimPlayerByName, revealLastHandCards, returnToTable, startHand, startNewTable, toPlayerView, updateRoomSettings, type RoomState } from "./index";
+import { ACTION_TIMEOUT_MS, DEFAULT_ROOM_SETTINGS, GameError, act, actOnTimeout, addPlayer, borrowChips, createRoomState, disconnectPlayer, endRoom, evaluateBest, leaveTable, normalizeRoomState, reclaimPlayerByName, revealLastHandCards, returnToTable, setPlayerSittingOut, startHand, startNewTable, toPlayerView, updateRoomSettings, type RoomState } from "./index";
 
 function roomWithPlayers(count = 2) {
   let state = createRoomState({ id: "room-1", code: "ABC123", ownerId: "p1", ownerName: "房主" });
@@ -70,7 +70,9 @@ describe("牌局", () => {
   it("旧房间状态自动补齐默认设置", () => {
     const oldState = structuredClone(roomWithPlayers(2)) as Partial<RoomState>;
     delete oldState.settings;
+    delete (oldState.players?.[0] as Partial<RoomState["players"][number]>).manualSittingOut;
     expect(normalizeRoomState(oldState as RoomState).settings).toEqual(DEFAULT_ROOM_SETTINGS);
+    expect(oldState.players?.[0].manualSittingOut).toBe(false);
   });
 
   it("只有房主能修改设置", () => {
@@ -269,5 +271,41 @@ describe("牌局", () => {
     state = returnToTable(state, "p2").state;
     expect(state.players[1]).toMatchObject({ connected: true, sittingOut: false });
     expect(startHand(state, "p1").state.hand?.players.some((player) => player.playerId === "p2")).toBe(true);
+  });
+
+  it("手牌中暂离不会影响当前手，但下一手不再参与", () => {
+    let state = startHand(roomWithPlayers(3), "p1").state;
+    const before = state.hand?.players.find((player) => player.playerId === "p2");
+    state = setPlayerSittingOut(state, "p2", true).state;
+    expect(state.players[1]).toMatchObject({ sittingOut: true, manualSittingOut: true, connected: true });
+    expect(state.hand?.players.find((player) => player.playerId === "p2")).toMatchObject({
+      folded: before?.folded,
+      holeCards: before?.holeCards,
+    });
+    while (state.hand) state = actOnTimeout(state).state;
+    expect(startHand(state, "p1").state.hand?.players.some((player) => player.playerId === "p2")).toBe(false);
+  });
+
+  it("手牌中可以取消暂离，并从下一手继续参与", () => {
+    let state = startHand(roomWithPlayers(3), "p1").state;
+    state = setPlayerSittingOut(state, "p2", true).state;
+    state = setPlayerSittingOut(state, "p2", false).state;
+    while (state.hand) state = actOnTimeout(state).state;
+    expect(startHand(state, "p1").state.hand?.players.some((player) => player.playerId === "p2")).toBe(true);
+  });
+
+  it("暂离状态跨断线保留，主动回归后才恢复", () => {
+    let state = setPlayerSittingOut(roomWithPlayers(3), "p2", true).state;
+    state = disconnectPlayer(state, "p2").state;
+    state = returnToTable(state, "p2").state;
+    expect(state.players[1]).toMatchObject({ connected: true, sittingOut: true, manualSittingOut: true });
+    state = setPlayerSittingOut(state, "p2", false).state;
+    expect(state.players[1]).toMatchObject({ connected: true, sittingOut: false, manualSittingOut: false });
+  });
+
+  it("房主也可以暂离而不会结束房间", () => {
+    const state = setPlayerSittingOut(roomWithPlayers(3), "p1", true).state;
+    expect(state.status).toBe("waiting");
+    expect(state.players[0]).toMatchObject({ connected: true, sittingOut: true, manualSittingOut: true });
   });
 });

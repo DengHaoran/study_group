@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { BORROW_UNIT, CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, analyzeOuts, chatGraphemeCount, truncateChatText } from "../packages/game-engine";
-import type { Card as CardValue, PlayerView, RoomResult, RoomSettings } from "../packages/game-engine";
+import { BORROW_UNIT, CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, analyzeOuts, chatGraphemeCount, getEvenTableAngles, orderPlayersForViewer, truncateChatText } from "../packages/game-engine";
+import type { Card as CardValue, PlayerView, RoomResult } from "../packages/game-engine";
 
 interface Credentials {
   code: string;
@@ -257,6 +257,10 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
   const lastMe = state.lastResult?.players.find((player) => player.playerId === meId);
   const canShowCards = Boolean(state.lastResult && !state.hand && lastMe?.holeCards && !lastMe.winner
     && !(state.lastResult.voluntarilyRevealedIds ?? []).includes(meId));
+  const tablePlayers = orderPlayersForViewer(state.players, meId);
+  const tableAngles = getEvenTableAngles(Math.max(1, tablePlayers.length));
+  const tableDensity = tablePlayers.length <= 6 ? "roomy" : tablePlayers.length <= 9 ? "medium" : "compact";
+  const displayedMeHand = handPlayers.get(meId);
 
   useEffect(() => {
     if (actionDeadline === null) return;
@@ -288,7 +292,7 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
     <div className="table-column">
       <div className="table-scroll">
         <div className="study-stage">
-          <div className="felt-table">
+          <div className={`felt-table density-${tableDensity}`}>
             <div className="felt-ring" />
             <div className="table-center">
               <span className="table-mark">研讨会</span>
@@ -301,34 +305,61 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
               {state.lastResult && !state.hand && <p className="last-result">{state.lastResult.summary}</p>}
             </div>
 
-            {state.players.filter((player) => !player.sittingOut || handPlayers.has(player.id)).map((player) => {
-              const angle = ((player.seat / 12) * Math.PI * 2) + (Math.PI / 2);
-              const x = 50 + Math.cos(angle) * 43;
-              const y = 50 + Math.sin(angle) * 44;
+            {tablePlayers.map((player, playerIndex) => {
+              const angle = tableAngles[playerIndex];
+              const cosine = Math.cos(angle);
+              const sine = Math.sin(angle);
               const handPlayer = handPlayers.get(player.id);
               const chatMessage = latestVisibleChat.get(player.id);
               const isActing = state.hand?.actionSeat === player.seat;
-              const style = { "--seat-x": `${x}%`, "--seat-y": `${y}%` } as CSSProperties;
+              const bubbleDirection = Math.abs(cosine) > Math.abs(sine)
+                ? cosine > 0 ? "bubble-left" : "bubble-right"
+                : sine > 0 ? "bubble-up" : "bubble-down";
+              const style = {
+                "--player-x": `${50 + cosine * 57}%`,
+                "--player-y": `${50 + sine * 64}%`,
+                "--mobile-player-x": `${50 + cosine * 55}%`,
+                "--mobile-player-y": `${50 + sine * 58}%`,
+                "--cards-x": `${50 + cosine * 44}%`,
+                "--cards-y": `${50 + sine * 44}%`,
+                "--mobile-cards-x": `${50 + cosine * 43}%`,
+                "--mobile-cards-y": `${50 + sine * 42}%`,
+                "--bet-x": `${50 + cosine * 31}%`,
+                "--bet-y": `${50 + sine * 31}%`,
+                "--mobile-bet-x": `${50 + cosine * 30}%`,
+                "--mobile-bet-y": `${50 + sine * 29}%`,
+              } as CSSProperties;
               return (
-                <div key={player.id} className={`player-seat ${player.id === meId ? "is-me" : ""} ${isActing ? "is-acting" : ""} ${handPlayer?.folded ? "is-folded" : ""} ${handPlayer && "winner" in handPlayer && handPlayer.winner ? "is-winner" : ""}`} style={style}>
-                  {chatMessage && <div className={`seat-chat-bubble ${x > 62 ? "bubble-left" : ""}`}>{chatMessage.text}</div>}
-                  <div className="hole-cards">
-                    {handPlayer && (handPlayer.holeCards
+                <div key={player.id} className={`player-cluster ${player.id === meId ? "is-me" : ""} ${isActing ? "is-acting" : ""} ${isActing && secondsLeft !== null && secondsLeft <= 5 ? "is-urgent" : ""} ${handPlayer?.folded ? "is-folded" : ""} ${handPlayer && "winner" in handPlayer && handPlayer.winner ? "is-winner" : ""} ${player.sittingOut && !handPlayer ? "is-sitting-out" : ""} ${chatMessage ? "has-chat" : ""}`} style={style}>
+                  <div className="player-seat">
+                    {chatMessage && <div className={`seat-chat-bubble ${bubbleDirection}`}>{chatMessage.text}</div>}
+                    <div className="player-pod">
+                      {isActing && <em className="acting-label">{player.id === meId ? "轮到你" : "行动中"}</em>}
+                      <span className={`presence ${player.connected ? "online" : ""}`} />
+                      <div className="player-name">{player.name}{player.id === meId && <small>你</small>}</div>
+                      <div className="player-stack"><span>后手</span><strong>{player.stack}</strong></div>
+                      {player.pendingBorrow > 0 && <em>+{player.pendingBorrow} 待到账</em>}
+                      {handPlayer && "winner" in handPlayer && handPlayer.winner && <em className="winner-label">赢家</em>}
+                      {handPlayer && "allIn" in handPlayer && handPlayer.allIn && !handPlayer.folded && <em className="all-in-label">全下</em>}
+                      {handPlayer?.folded && <em className="folded-label">已弃牌</em>}
+                      {player.sittingOut && <em className="sitting-out-label">{handPlayer ? "下手暂离" : "暂离"}</em>}
+                      {!player.sittingOut && state.hand && !handPlayer && <em className="waiting-next-label">等待下手</em>}
+                      {player.seat === dealerSeat && <b className="position-badge dealer">滴勒</b>}
+                      {player.seat === smallBlindSeat && <b className="position-badge blind">小瞎</b>}
+                      {player.seat === bigBlindSeat && <b className="position-badge blind big">大瞎</b>}
+                    </div>
+                  </div>
+                  {handPlayer && <div className="hole-cards" aria-label={`${player.name}的手牌`}>
+                    {handPlayer.holeCards
                       ? handPlayer.holeCards.map((card, index) => <PlayingCard key={index} value={card} small />)
-                      : <><PlayingCard small hidden /><PlayingCard small hidden /></>)}
-                  </div>
-                  <div className="player-pod">
-                    <span className={`presence ${player.connected ? "online" : ""}`} />
-                    <div className="player-name">{player.name}{player.id === meId && <small>你</small>}</div>
-                    <strong>{player.stack}</strong>
-                    {player.pendingBorrow > 0 && <em>+{player.pendingBorrow} 待到账</em>}
-                    {handPlayer && "winner" in handPlayer && handPlayer.winner && <em className="winner-label">赢家</em>}
-                    {handPlayer?.folded && <em className="folded-label">已弃牌</em>}
-                    {player.seat === dealerSeat && <b className="position-badge dealer">滴勒</b>}
-                    {player.seat === smallBlindSeat && <b className="position-badge blind">小瞎</b>}
-                    {player.seat === bigBlindSeat && <b className="position-badge blind big">大瞎</b>}
-                  </div>
-                  {handPlayer && "streetBet" in handPlayer && handPlayer.streetBet > 0 && <div className="seat-bet">{handPlayer.streetBet}</div>}
+                      : <><PlayingCard small hidden /><PlayingCard small hidden /></>}
+                  </div>}
+                  {handPlayer && "streetBet" in handPlayer && handPlayer.streetBet > 0 && (
+                    <div className="seat-bet" aria-label={`${player.name}本轮下注${handPlayer.streetBet}`} title={`本手累计投入 ${handPlayer.totalBet}`}>
+                      <span className="chip-stack" aria-hidden="true"><i /><i /><i /></span>
+                      <strong>{handPlayer.streetBet}</strong>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -337,12 +368,21 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
       </div>
 
       <div className="action-dock">
-        <div className="turn-message">
-          {state.hand ? (isMyTurn ? <><span className="pulse-dot" />轮到你了</> : `等待 ${state.players.find((player) => player.seat === state.hand?.actionSeat)?.name ?? "其他玩家"} 操作`) : "等待房主开始下一手"}
-          {state.hand && secondsLeft !== null && <strong className={secondsLeft <= 5 ? "turn-clock urgent" : "turn-clock"}>{secondsLeft}s</strong>}
-        </div>
-        {isMyTurn ? (
-          <div className="action-buttons">
+        <section className={`my-hand-hud ${displayedMeHand?.folded ? "is-folded" : ""}`} aria-label="我的手牌">
+          <div><span>我的手牌</span><small>{displayedMeHand?.folded ? "已弃牌" : state.hand ? "本手" : state.lastResult ? "上一手" : "等待发牌"}</small></div>
+          <div className="my-hand-cards">
+            {displayedMeHand?.holeCards
+              ? displayedMeHand.holeCards.map((card, index) => <PlayingCard key={index} value={card} />)
+              : <><PlayingCard hidden /><PlayingCard hidden /></>}
+          </div>
+        </section>
+        <div className="action-main">
+          <div className="turn-message">
+            {state.hand ? (isMyTurn ? <><span className="pulse-dot" />轮到你了</> : `等待 ${state.players.find((player) => player.seat === state.hand?.actionSeat)?.name ?? "其他玩家"} 操作`) : "等待房主开始下一手"}
+            {state.hand && secondsLeft !== null && <strong className={secondsLeft <= 5 ? "turn-clock urgent" : "turn-clock"}>{secondsLeft}s</strong>}
+          </div>
+          {isMyTurn ? (
+            <div className="action-buttons">
             <button className="action secondary" onClick={() => send({ type: "fold" })}>弃牌</button>
             <button className="action light" onClick={() => send({ type: toCall === 0 ? "check" : "call" })}>{toCall === 0 ? "过牌" : `跟注 ${Math.min(toCall, me?.stack ?? 0)}`}</button>
             <div className="raise-control">
@@ -374,51 +414,44 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
               </div>
               <button className="action gold" disabled={!raiseIsValid || !canRaise} onClick={() => send({ type: "raise_to", amount: raiseValue })}>加到 {raiseIsValid ? raiseValue : "—"}</button>
             </div>
-          </div>
-        ) : <div className="action-placeholder">{canShowCards
-          ? <button className="show-cards-button" onClick={() => send({ type: "show_cards" })}>主动亮出上一手牌</button>
-          : state.lastResult && !state.hand ? "上一手结果已保留，等待房主开始下一手" : meHand?.folded ? "本轮已退出，休息一下" : "操作会在轮到你时出现"}</div>}
+            </div>
+          ) : <div className="action-placeholder">{canShowCards
+            ? <button className="show-cards-button" onClick={() => send({ type: "show_cards" })}>主动亮出上一手牌</button>
+            : state.lastResult && !state.hand ? "上一手结果已保留，等待房主开始下一手" : meHand?.folded ? "本轮已退出，休息一下" : "操作会在轮到你时出现"}</div>}
+        </div>
       </div>
     </div>
   );
 }
 
-function ChatDialog({ open, unread, messages, value, onToggle, onChange, onSend }: {
-  open: boolean;
-  unread: number;
+function ChatPanel({ messages, value, onChange, onSend }: {
   messages: ChatMessage[];
   value: string;
-  onToggle: () => void;
   onChange: (value: string) => void;
   onSend: () => void;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, open]);
+  }, [messages]);
 
   return (
-    <div className={`chat-widget ${open ? "is-open" : ""}`}>
-      {open && <section className="chat-dialog" aria-label="小组聊天">
-        <header><div><strong>小组聊天</strong><small>不保存聊天记录</small></div><button onClick={onToggle} aria-label="关闭聊天">×</button></header>
-        <div className="chat-list" ref={listRef}>
-          {messages.length === 0 ? <p>还没有消息，打个招呼吧</p> : messages.map((message) => (
-            <div className="chat-message" key={message.id}><strong>{message.playerName}</strong><span>{message.text}</span></div>
-          ))}
-        </div>
-        <div className="chat-emojis" aria-label="快捷表情">
-          {CHAT_EMOJIS.map((emoji) => <button key={emoji.label} title={emoji.label} aria-label={emoji.label} onClick={() => onChange(truncateChatText(value + emoji.value))}>{emoji.value}</button>)}
-        </div>
-        <form className="chat-compose" onSubmit={(event) => { event.preventDefault(); onSend(); }}>
-          <input value={value} onChange={(event) => onChange(truncateChatText(event.target.value))} placeholder="说点什么…" aria-label="聊天消息" />
-          <span>{chatGraphemeCount(value)}/{CHAT_MAX_GRAPHEMES}</span>
-          <button disabled={value.trim().length === 0}>发送</button>
-        </form>
-      </section>}
-      {!open && <button className="chat-toggle" onClick={onToggle}>聊天{unread > 0 && <b>{Math.min(unread, 99)}</b>}</button>}
-    </div>
+    <section className="side-chat" aria-label="小组聊天">
+      <div className="chat-list" ref={listRef}>
+        {messages.length === 0 ? <p>还没有消息，打个招呼吧</p> : messages.map((message) => (
+          <div className="chat-message" key={message.id}><strong>{message.playerName}</strong><span>{message.text}</span></div>
+        ))}
+      </div>
+      <div className="chat-emojis" aria-label="快捷表情">
+        {CHAT_EMOJIS.map((emoji) => <button key={emoji.label} title={emoji.label} aria-label={emoji.label} onClick={() => onChange(truncateChatText(value + emoji.value))}>{emoji.value}</button>)}
+      </div>
+      <form className="chat-compose" onSubmit={(event) => { event.preventDefault(); onSend(); }}>
+        <input value={value} onChange={(event) => onChange(truncateChatText(event.target.value))} placeholder="说点什么…" aria-label="聊天消息" />
+        <span>{chatGraphemeCount(value)}/{CHAT_MAX_GRAPHEMES}</span>
+        <button disabled={value.trim().length === 0}>发送</button>
+      </form>
+    </section>
   );
 }
 
@@ -427,15 +460,15 @@ function Ledger({ state }: { state: PlayerView }) {
   return (
     <section className="ledger-card">
       <div className="panel-heading"><div><span>本桌记账</span><h2>第 {state.tableNumber} 桌</h2></div><small>每手结算后更新</small></div>
-      <div className="ledger-head"><span>玩家</span><span>借入</span><span>暂计输赢</span></div>
+      <div className="ledger-head"><span>玩家</span><span>实时账目</span><span>暂计输赢</span></div>
       <div className="ledger-list">
         {[...state.players].sort((a, b) => a.seat - b.seat).map((player) => {
           const committed = handMap.get(player.id)?.totalBet ?? 0;
           const provisionalNet = player.stack + committed - player.borrowed;
           return (
             <div className="ledger-row" key={player.id}>
-              <span><i>{player.name.slice(0, 1)}</i><b>{player.name}</b></span>
-              <span><b>{player.borrowCount} 手</b><small>{player.borrowed} 筹码</small></span>
+              <span><i>{player.name.slice(0, 1)}</i><b>{player.name}</b>{player.sittingOut && <em>{handMap.has(player.id) ? "下手暂离" : "暂离"}</em>}</span>
+              <span><b>后手 {player.stack} · 投入 {committed}</b><small>借 {player.borrowCount} 手 / {player.borrowed}{player.pendingBorrow > 0 ? ` · 待到账 ${player.pendingBorrow}` : ""}</small></span>
               <strong className={provisionalNet > 0 ? "positive" : provisionalNet < 0 ? "negative" : "zero"}>{provisionalNet > 0 ? "+" : ""}{provisionalNet}</strong>
             </div>
           );
@@ -516,19 +549,6 @@ function OutsPanel({ state, meId }: { state: PlayerView; meId: string }) {
   );
 }
 
-function RulesCard({ settings }: { settings: RoomSettings }) {
-  return (
-    <section className="rules-card">
-      <div className="panel-heading"><div><span>当前公开规则</span><h2>本桌参数</h2></div><small>筹码200 · 盲注1/2固定</small></div>
-      <div className="rules-grid">
-        <div><span>借入上限</span><strong>{settings.maxBorrowHands === null ? "不限" : `${settings.maxBorrowHands} 手`}</strong></div>
-        <div><span>思考时间</span><strong>{settings.actionTimeoutSeconds} 秒</strong></div>
-        <div><span>成牌提示</span><strong>{settings.outsEnabled ? "开启" : "关闭"}</strong></div>
-      </div>
-    </section>
-  );
-}
-
 function HostSettings({ state, send }: { state: PlayerView; send: (message: Record<string, unknown>) => void }) {
   const [maximum, setMaximum] = useState(state.settings.maxBorrowHands === null ? "" : String(state.settings.maxBorrowHands));
   const [seconds, setSeconds] = useState(state.settings.actionTimeoutSeconds);
@@ -536,8 +556,8 @@ function HostSettings({ state, send }: { state: PlayerView; send: (message: Reco
 
   const maximumValue = maximum === "" ? null : Math.min(50, Math.max(1, Number(maximum) || 1));
   return (
-    <details className="settings-card">
-      <summary><span>牌局设置</span><small>房主专用</small></summary>
+    <section className="settings-card">
+      <div className="settings-heading"><span>牌局设置</span><small>筹码 200 · 小瞎/大瞎 1/2 固定</small></div>
       <div className="settings-fields">
         <div className="setting-row">
           <label><span>最多借几手</span><input type="number" min={1} max={50} disabled={Boolean(state.hand) || maximum === ""} value={maximum || 10} onChange={(event) => setMaximum(event.target.value.replace(/\D/g, "").slice(0, 2))} /></label>
@@ -558,7 +578,7 @@ function HostSettings({ state, send }: { state: PlayerView; send: (message: Reco
           },
         })}>保存设置</button>
       </div>
-    </details>
+    </section>
   );
 }
 
@@ -568,9 +588,10 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
   const [notice, setNotice] = useState("");
   const [leaving, setLeaving] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [chatOpen, setChatOpen] = useState(false);
   const [chatUnread, setChatUnread] = useState(0);
   const [chatText, setChatText] = useState("");
+  const [hostPanelOpen, setHostPanelOpen] = useState(false);
+  const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const chatOpenRef = useRef(false);
   const lastChatSentAtRef = useRef(0);
   const socketRef = useRef<WebSocket | null>(null);
@@ -635,15 +656,26 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
   const usedBorrowHands = me ? me.borrowCount + Math.floor(me.pendingBorrow / BORROW_UNIT) : 0;
   const currentBorrowLimit = state?.settings.maxBorrowHands;
   const borrowLimitReached = Boolean(me && currentBorrowLimit !== null && currentBorrowLimit !== undefined && usedBorrowHands >= currentBorrowLimit);
+  const meInCurrentHand = Boolean(state?.hand?.players.some((player) => player.playerId === credentials.playerId));
+  const participationHint = me?.sittingOut
+    ? (meInCurrentHand ? "本手继续参与，下手起暂离" : "当前暂离，点击后从下一手回归")
+    : (state?.hand && !meInCurrentHand ? "已回归，将从下一手参与" : "点击后从下一手暂离");
 
-  function toggleChat() {
-    setChatOpen((current) => {
-      const next = !current;
-      chatOpenRef.current = next;
-      if (next) setChatUnread(0);
-      return next;
-    });
-  }
+  useEffect(() => {
+    chatOpenRef.current = sidePanelOpen;
+    if (sidePanelOpen) setChatUnread(0);
+  }, [sidePanelOpen]);
+
+  useEffect(() => {
+    const compactLandscape = window.matchMedia("(max-width: 799px) and (orientation: landscape)");
+    const syncPanel = () => setSidePanelOpen(!compactLandscape.matches);
+    const timer = window.setTimeout(syncPanel, 0);
+    compactLandscape.addEventListener("change", syncPanel);
+    return () => {
+      window.clearTimeout(timer);
+      compactLandscape.removeEventListener("change", syncPanel);
+    };
+  }, []);
 
   function sendChat() {
     const text = chatText.trim();
@@ -661,7 +693,7 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
   }
 
   async function copyInvite() {
-    await navigator.clipboard.writeText(`博弈论学术研讨会：${inviteUrl}\n小组码：${credentials.code}`);
+    await navigator.clipboard.writeText(inviteUrl);
     setNotice("邀请链接已复制");
     window.setTimeout(() => setNotice(""), 2200);
   }
@@ -677,6 +709,15 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
     }
     setLeaving(true);
     socketRef.current.send(JSON.stringify({ type: "leave", commandId: makeCommandId() }));
+  }
+
+  function toggleSittingOut() {
+    if (!me) return;
+    const next = !me.sittingOut;
+    if (send({ type: "set_sitting_out", sittingOut: next })) {
+      setNotice(next ? (meInCurrentHand ? "本手继续，下手起暂离" : "已暂离牌局") : (state?.hand && !meInCurrentHand ? "已回归，将从下一手参与" : "已回归牌局"));
+      window.setTimeout(() => setNotice(""), 2600);
+    }
   }
 
   async function copySummary() {
@@ -700,40 +741,59 @@ function GameRoom({ credentials, onLeave, onRoomEnded }: { credentials: Credenti
       {notice && <div className="toast">{notice}</div>}
       <header className="game-topbar">
         <div className="game-brand"><span>Σ</span><div><strong>博弈论研讨会</strong><small>学习小组</small></div></div>
-        <div className="room-code-block"><small>小组码</small><strong>{credentials.code}</strong><button onClick={copyInvite}>复制邀请</button></div>
-        <div className="top-actions">
-          <span className={`connection ${connection}`}><i />{connection === "online" ? "已连接" : connection === "connecting" ? "连接中" : "重连中"}</span>
-          <button className="ghost-button" onClick={copySummary}>复制账目</button>
-          <button className="ghost-button muted leave-table-button" disabled={leaving} onClick={requestLeave}>{leaving ? "正在退出…" : "退出研讨"}</button>
-        </div>
+        <div className="room-code-block"><small>小组码</small><strong>{credentials.code}</strong></div>
       </header>
 
-      <div className="game-layout">
+      <div className={`game-layout ${sidePanelOpen ? "side-panel-open" : ""}`}>
         <StrategyTable state={state} meId={credentials.playerId} send={send} chatMessages={chatMessages} />
-        <aside className="side-panel">
-          <section className="my-stack-card">
-            <span>我的可用筹码</span><strong>{me?.stack ?? 0}</strong>
-            <div><span>已借 {usedBorrowHands}{state.settings.maxBorrowHands === null ? "" : `/${state.settings.maxBorrowHands}`} 手</span><span>共 {me?.borrowed ?? 0}</span></div>
-            <button disabled={borrowLimitReached} onClick={() => send({ type: "borrow" })}>{borrowLimitReached ? "已达到借入上限" : <>再借一手 <b>+200</b></>}</button>
-            {me && me.pendingBorrow > 0 && <p>已申请，当前手牌结束后到账 +{me.pendingBorrow}</p>}
-          </section>
-          <RulesCard settings={state.settings} />
-          <OutsPanel state={state} meId={credentials.playerId} />
-          <Ledger state={state} />
-          {isOwner && (
-            <>
-              <HostSettings key={`${state.settings.maxBorrowHands ?? "none"}:${state.settings.actionTimeoutSeconds}:${state.settings.outsEnabled}`} state={state} send={send} />
-              <section className="host-controls">
-                <div><span>主持人控制</span><small>固定盲注 {state.smallBlind} / {state.bigBlind}</small></div>
-                <button className="start-button" disabled={Boolean(state.hand) || activePlayerCount < 2} onClick={() => send({ type: "start_hand" })}>{state.hand ? "本轮进行中" : "开始下一轮"}</button>
-                <button className="new-table-button" disabled={Boolean(state.hand)} onClick={() => { if (confirm("开新桌会清空当前桌账目，确定已经复制结算了吗？")) send({ type: "new_table" }); }}>结算后开新桌</button>
-              </section>
-            </>
-          )}
-          <p className="fair-play">研究积分无现金价值 · 不可充值、提现或兑换</p>
+        <aside className="game-side-stack" aria-label="牌局信息">
+          <button className="side-stack-toggle" onClick={() => setSidePanelOpen((current) => !current)} aria-expanded={sidePanelOpen} aria-label={sidePanelOpen ? "收起牌局信息" : "展开牌局信息"}>
+            <span>信息</span>{chatUnread > 0 && <b>{Math.min(chatUnread, 99)}</b>}
+          </button>
+          <div className="side-stack-content">
+            <header><div><strong>牌局信息</strong><small>常用操作与牌局数据</small></div><button className="side-panel-close" onClick={() => setSidePanelOpen(false)} aria-label="收起右侧信息">×</button></header>
+            <section className="side-controls-section" aria-label="牌局操作">
+              <div className="side-controls-meta">
+                <strong>常用操作</strong>
+                <span className={`connection ${connection}`} title={connection === "online" ? "已连接" : connection === "connecting" ? "连接中" : "重连中"}><i />{connection === "online" ? "已连接" : connection === "connecting" ? "连接中" : "重连中"}</span>
+              </div>
+              <div className="side-control-grid">
+                <button className="side-control-button copy" onClick={copyInvite}>复制邀请链接</button>
+                {isOwner && <button className="side-control-button primary" disabled={Boolean(state.hand) || activePlayerCount < 2} title={activePlayerCount < 2 ? "至少需要两位有效玩家" : state.hand ? "本手正在进行" : "一键开始下一手"} onClick={() => send({ type: "start_hand" })}>{state.hand ? "本手进行中" : "开始下一手"}</button>}
+                {isOwner && <button className={`side-control-button ${hostPanelOpen ? "active" : ""}`} onClick={() => setHostPanelOpen((current) => !current)}>主持人设置</button>}
+                <button className="side-control-button" disabled={borrowLimitReached} title={`已借 ${usedBorrowHands}${state.settings.maxBorrowHands === null ? "" : `/${state.settings.maxBorrowHands}`} 手`} onClick={() => send({ type: "borrow" })}>{borrowLimitReached ? "借入已满" : "再借 +200"}</button>
+                <button className={`side-control-button ${me?.sittingOut ? "returning" : ""}`} title={participationHint} onClick={toggleSittingOut}>{me?.sittingOut ? "回归牌局" : "暂离牌局"}</button>
+                <button className="side-control-button danger" disabled={leaving} onClick={requestLeave}>{leaving ? "正在退出…" : "退出研讨"}</button>
+              </div>
+            </section>
+            <section className="side-stack-section outs-section">
+              <div className="side-section-heading"><strong>成牌分析</strong><small>只使用本人可见信息</small></div>
+              <OutsPanel state={state} meId={credentials.playerId} />
+            </section>
+            <section className="side-stack-section chat-section">
+              <div className="side-section-heading"><strong>小组聊天</strong><small>仅当前页面保存</small></div>
+              <ChatPanel messages={chatMessages} value={chatText} onChange={setChatText} onSend={sendChat} />
+            </section>
+            <section className="side-stack-section ledger-section">
+              <div className="side-section-heading"><strong>实时盈亏</strong><small>第 {state.tableNumber} 桌 · 实时暂计</small></div>
+              <Ledger state={state} />
+              <div className="side-ledger-actions"><button onClick={copySummary}>复制账目</button><small>研究积分无现金价值</small></div>
+            </section>
+          </div>
         </aside>
       </div>
-      <ChatDialog open={chatOpen} unread={chatUnread} messages={chatMessages} value={chatText} onToggle={toggleChat} onChange={setChatText} onSend={sendChat} />
+
+      {hostPanelOpen && isOwner && <div className="room-overlay top-overlay">
+        <button className="room-overlay-dismiss" onClick={() => setHostPanelOpen(false)} aria-label="关闭主持人控制" />
+        <section className="room-sheet host-sheet" role="dialog" aria-modal="true" aria-label="主持人控制">
+          <header><div><strong>主持人控制</strong><small>固定盲注 {state.smallBlind} / {state.bigBlind}</small></div><button onClick={() => setHostPanelOpen(false)} aria-label="关闭主持人控制">×</button></header>
+          <section className="host-controls">
+            <button className="new-table-button" disabled={Boolean(state.hand)} onClick={() => { if (confirm("开新桌会清空当前桌账目，确定已经复制结算了吗？")) send({ type: "new_table" }); }}>结算后开新桌</button>
+          </section>
+          <HostSettings key={`${state.settings.maxBorrowHands ?? "none"}:${state.settings.actionTimeoutSeconds}:${state.settings.outsEnabled}`} state={state} send={send} />
+        </section>
+      </div>}
+
     </main>
   );
 }

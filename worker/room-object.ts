@@ -17,6 +17,7 @@ import {
   normalizeRoomState,
   reclaimPlayerByName,
   returnToTable,
+  setPlayerSittingOut,
   revealLastHandCards,
   startHand,
   startNewTable,
@@ -82,6 +83,7 @@ const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("leave"), commandId: z.string().min(8).max(100) }),
   z.object({ type: z.literal("raise_to"), commandId: z.string().min(8).max(100), amount: z.number().int().positive() }),
   z.object({ type: z.literal("show_cards"), commandId: z.string().min(8).max(100) }),
+  z.object({ type: z.literal("set_sitting_out"), commandId: z.string().min(8).max(100), sittingOut: z.boolean() }),
   z.object({ type: z.literal("update_settings"), commandId: z.string().min(8).max(100), settings: settingsSchema }),
   z.object({ type: z.literal("chat"), commandId: z.string().min(8).max(100), text: z.string().max(160) }),
 ]);
@@ -366,7 +368,7 @@ export class RoomObject extends DurableObject<Env> {
       }
       if (command.type === "chat") {
         const player = state.players.find((candidate) => candidate.id === attachment.playerId);
-        if (!player || player.sittingOut) throw new GameError("当前不能发送消息", "CHAT_NOT_ALLOWED");
+        if (!player || !player.connected) throw new GameError("当前不能发送消息", "CHAT_NOT_ALLOWED");
         const text = command.text.trim();
         if (!text) throw new GameError("消息不能为空", "EMPTY_CHAT");
         if (chatGraphemeCount(text) > CHAT_MAX_GRAPHEMES) throw new GameError("消息不能超过20个字", "CHAT_TOO_LONG");
@@ -406,6 +408,7 @@ export class RoomObject extends DurableObject<Env> {
           break;
         case "raise_to": result = act(state, attachment.playerId, { type: "raiseTo", amount: command.amount }); break;
         case "show_cards": result = revealLastHandCards(state, attachment.playerId); break;
+        case "set_sitting_out": result = setPlayerSittingOut(state, attachment.playerId, command.sittingOut); break;
         case "update_settings": result = updateRoomSettings(state, attachment.playerId, command.settings); break;
       }
 

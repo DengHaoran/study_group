@@ -266,6 +266,9 @@ export function normalizeRoomState(stateInput: RoomState): RoomState {
     ...DEFAULT_ROOM_SETTINGS,
     ...(state.settings ?? {}),
   };
+  for (const player of state.players) {
+    player.manualSittingOut ??= false;
+  }
   return state;
 }
 
@@ -280,6 +283,7 @@ export function createRoomState(input: { id: string; code: string; ownerId: stri
     pendingBorrow: 0,
     connected: true,
     sittingOut: false,
+    manualSittingOut: false,
   };
   return {
     id: input.id,
@@ -323,6 +327,7 @@ export function addPlayer(stateInput: RoomState, input: { id: string; name: stri
     pendingBorrow: 0,
     connected: true,
     sittingOut: false,
+    manualSittingOut: false,
   });
   state.version += 1;
   return {
@@ -339,7 +344,7 @@ export function reclaimPlayerByName(stateInput: RoomState, name: string): Engine
   const player = state.players.find((candidate) => normalizePlayerName(candidate.name) === normalizePlayerName(name));
   if (!player) throw new GameError("找不到这个昵称的原身份", "PLAYER_NAME_NOT_FOUND");
   if (player.connected) throw new GameError("这个昵称当前仍在线，不能重复进入", "PLAYER_NAME_ACTIVE");
-  player.sittingOut = false;
+  player.sittingOut = player.manualSittingOut;
   player.connected = false;
   state.version += 1;
   return { state };
@@ -428,8 +433,17 @@ export function disconnectPlayer(stateInput: RoomState, playerId: string): Engin
 export function returnToTable(stateInput: RoomState, playerId: string): EngineResult {
   const state = clone(stateInput);
   const player = playerById(state, playerId);
-  player.sittingOut = false;
+  player.sittingOut = player.manualSittingOut;
   player.connected = true;
+  state.version += 1;
+  return { state };
+}
+
+export function setPlayerSittingOut(stateInput: RoomState, playerId: string, sittingOut: boolean): EngineResult {
+  const state = clone(stateInput);
+  const player = playerById(state, playerId);
+  player.manualSittingOut = sittingOut;
+  player.sittingOut = sittingOut;
   state.version += 1;
   return { state };
 }
