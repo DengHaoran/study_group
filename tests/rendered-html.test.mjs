@@ -44,6 +44,8 @@ test("build contains the finished study group site", async () => {
   assert.match(app, /复制邀请链接/);
   assert.doesNotMatch(app, /className="top-actions"/);
   assert.match(app, /chatMessage \? "has-chat"/);
+  assert.match(app, /getConstrainedSeatPositions/);
+  assert.match(app, /data-player-id=\{player\.id\}/);
   assert.match(styles, /\.felt-table \{ width: 450px; height: auto; max-width: none;/);
   assert.match(styles, /\.study-stage \{ width: max\(100%, 640px\); height: max\(100%, 280px\);/);
   assert.doesNotMatch(styles, /height: min\(220px, calc\(100dvh - 204px\)\)/);

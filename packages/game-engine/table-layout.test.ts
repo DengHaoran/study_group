@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getEvenTableAngles, orderPlayersForViewer } from "./table-layout";
+import { getConstrainedSeatPositions, getEvenTableAngles, orderPlayersForViewer, rectangleOverlapArea } from "./table-layout";
 
 describe("table layout", () => {
   it("anchors the viewer at the bottom and proceeds clockwise", () => {
@@ -34,5 +34,50 @@ describe("table layout", () => {
   it("rejects unsupported table sizes", () => {
     expect(() => getEvenTableAngles(0)).toThrow(RangeError);
     expect(() => getEvenTableAngles(13)).toThrow(RangeError);
+  });
+
+  it.each([2, 6, 9, 12])("keeps %i mobile identity cards inside the stage", (count) => {
+    const angles = getEvenTableAngles(count);
+    const sizes = angles.map(() => ({ width: 76, height: 40 }));
+    const positions = getConstrainedSeatPositions({
+      stage: { width: 640, height: 280 },
+      felt: { x: 95, y: 30.24, width: 450, height: 219.52 },
+      angles,
+      seatSizes: sizes,
+      cardSize: { width: 52, height: 34 },
+    });
+    positions.forEach((position, index) => {
+      expect(position.x - sizes[index].width / 2).toBeGreaterThanOrEqual(8);
+      expect(position.x + sizes[index].width / 2).toBeLessThanOrEqual(632);
+      expect(position.y - sizes[index].height / 2).toBeGreaterThanOrEqual(8);
+      expect(position.y + sizes[index].height / 2).toBeLessThanOrEqual(272);
+    });
+  });
+
+  it.each([2, 6, 9, 12])("moves %i mobile identity cards away from their own hole cards", (count) => {
+    const angles = getEvenTableAngles(count);
+    const sizes = angles.map(() => ({ width: 76, height: 40 }));
+    const stage = { width: 640, height: 280 };
+    const felt = { x: 95, y: 30.24, width: 450, height: 219.52 };
+    const cardSize = { width: 52, height: 34 };
+    const positions = getConstrainedSeatPositions({ stage, felt, angles, seatSizes: sizes, cardSize });
+    positions.forEach((position, index) => {
+      const seatRect = { x: position.x - 38, y: position.y - 20, width: 76, height: 40 };
+      const cardCenter = {
+        x: felt.x + felt.width / 2 + Math.cos(angles[index]) * felt.width * 0.44,
+        y: felt.y + felt.height / 2 + Math.sin(angles[index]) * felt.height * 0.44,
+      };
+      const cardRect = { x: cardCenter.x - 26, y: cardCenter.y - 17, width: 52, height: 34 };
+      expect(rectangleOverlapArea(seatRect, cardRect)).toBe(0);
+    });
+  });
+
+  it("rejects mismatched constrained layout inputs", () => {
+    expect(() => getConstrainedSeatPositions({
+      stage: { width: 640, height: 280 },
+      felt: { x: 95, y: 30, width: 450, height: 220 },
+      angles: getEvenTableAngles(2),
+      seatSizes: [{ width: 76, height: 40 }],
+    })).toThrow(RangeError);
   });
 });

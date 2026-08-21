@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { BORROW_UNIT, CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, analyzeOuts, chatGraphemeCount, getEvenTableAngles, orderPlayersForViewer, truncateChatText } from "../packages/game-engine";
+import { BORROW_UNIT, CHAT_EMOJIS, CHAT_MAX_GRAPHEMES, analyzeOuts, chatGraphemeCount, getConstrainedSeatPositions, getEvenTableAngles, orderPlayersForViewer, truncateChatText } from "../packages/game-engine";
 import type { Card as CardValue, PlayerView, RoomResult } from "../packages/game-engine";
 
 interface Credentials {
@@ -261,6 +261,67 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
   const tableAngles = getEvenTableAngles(Math.max(1, tablePlayers.length));
   const tableDensity = tablePlayers.length <= 6 ? "roomy" : tablePlayers.length <= 9 ? "medium" : "compact";
   const displayedMeHand = handPlayers.get(meId);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const feltRef = useRef<HTMLDivElement | null>(null);
+  const [seatPositions, setSeatPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const playerLayoutKey = tablePlayers.map((player) => player.id).join("|");
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    const felt = feltRef.current;
+    if (!stage || !felt) return;
+
+    let animationFrame = 0;
+    const measure = () => {
+      window.cancelAnimationFrame(animationFrame);
+      animationFrame = window.requestAnimationFrame(() => {
+        const stageRect = stage.getBoundingClientRect();
+        const feltRect = felt.getBoundingClientRect();
+        const mobileCards = window.matchMedia("(max-height: 520px)").matches;
+        const seatSizes = tablePlayers.map((player) => {
+          const node = felt.querySelector<HTMLElement>(`.player-seat[data-player-id="${CSS.escape(player.id)}"]`);
+          const rect = node?.getBoundingClientRect();
+          return {
+            width: rect?.width || (tableDensity === "compact" ? 96 : tableDensity === "medium" ? 106 : 116),
+            height: rect?.height || (tableDensity === "compact" ? 51 : tableDensity === "medium" ? 54 : 58),
+          };
+        });
+        const positions = getConstrainedSeatPositions({
+          stage: { width: stageRect.width, height: stageRect.height },
+          felt: {
+            x: feltRect.left - stageRect.left,
+            y: feltRect.top - stageRect.top,
+            width: feltRect.width,
+            height: feltRect.height,
+          },
+          angles: tableAngles,
+          seatSizes,
+          cardSize: mobileCards ? { width: 52, height: 36 } : { width: 66, height: 46 },
+        });
+        const next = Object.fromEntries(tablePlayers.map((player, index) => [player.id, {
+          x: positions[index].x - (feltRect.left - stageRect.left),
+          y: positions[index].y - (feltRect.top - stageRect.top),
+        }]));
+        setSeatPositions((current) => {
+          const unchanged = tablePlayers.every((player) => {
+            const before = current[player.id];
+            const after = next[player.id];
+            return before && Math.abs(before.x - after.x) < 0.25 && Math.abs(before.y - after.y) < 0.25;
+          });
+          return unchanged && Object.keys(current).length === tablePlayers.length ? current : next;
+        });
+      });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    observer.observe(felt);
+    felt.querySelectorAll<HTMLElement>(".player-seat").forEach((node) => observer.observe(node));
+    measure();
+    return () => {
+      window.cancelAnimationFrame(animationFrame);
+      observer.disconnect();
+    };
+  }, [playerLayoutKey, tableDensity, tableAngles]);
 
   useEffect(() => {
     if (actionDeadline === null) return;
@@ -291,8 +352,8 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
   return (
     <div className="table-column">
       <div className="table-scroll">
-        <div className="study-stage">
-          <div className={`felt-table density-${tableDensity}`}>
+        <div className="study-stage" ref={stageRef}>
+          <div className={`felt-table density-${tableDensity}`} ref={feltRef}>
             <div className="felt-ring" />
             <div className="table-center">
               <span className="table-mark">研讨会</span>
@@ -312,14 +373,15 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
               const handPlayer = handPlayers.get(player.id);
               const chatMessage = latestVisibleChat.get(player.id);
               const isActing = state.hand?.actionSeat === player.seat;
+              const constrainedPosition = seatPositions[player.id];
               const bubbleDirection = Math.abs(cosine) > Math.abs(sine)
                 ? cosine > 0 ? "bubble-left" : "bubble-right"
                 : sine > 0 ? "bubble-up" : "bubble-down";
               const style = {
-                "--player-x": `${50 + cosine * 57}%`,
-                "--player-y": `${50 + sine * 64}%`,
-                "--mobile-player-x": `${50 + cosine * 55}%`,
-                "--mobile-player-y": `${50 + sine * 58}%`,
+                "--player-x": constrainedPosition ? `${constrainedPosition.x}px` : `${50 + cosine * 57}%`,
+                "--player-y": constrainedPosition ? `${constrainedPosition.y}px` : `${50 + sine * 64}%`,
+                "--mobile-player-x": constrainedPosition ? `${constrainedPosition.x}px` : `${50 + cosine * 55}%`,
+                "--mobile-player-y": constrainedPosition ? `${constrainedPosition.y}px` : `${50 + sine * 58}%`,
                 "--cards-x": `${50 + cosine * 44}%`,
                 "--cards-y": `${50 + sine * 44}%`,
                 "--mobile-cards-x": `${50 + cosine * 43}%`,
@@ -331,7 +393,7 @@ function StrategyTable({ state, meId, send, chatMessages }: { state: PlayerView;
               } as CSSProperties;
               return (
                 <div key={player.id} className={`player-cluster ${player.id === meId ? "is-me" : ""} ${isActing ? "is-acting" : ""} ${isActing && secondsLeft !== null && secondsLeft <= 5 ? "is-urgent" : ""} ${handPlayer?.folded ? "is-folded" : ""} ${handPlayer && "winner" in handPlayer && handPlayer.winner ? "is-winner" : ""} ${player.sittingOut && !handPlayer ? "is-sitting-out" : ""} ${chatMessage ? "has-chat" : ""}`} style={style}>
-                  <div className="player-seat">
+                  <div className="player-seat" data-player-id={player.id}>
                     {chatMessage && <div className={`seat-chat-bubble ${bubbleDirection}`}>{chatMessage.text}</div>}
                     <div className="player-pod">
                       {isActing && <em className="acting-label">{player.id === meId ? "轮到你" : "行动中"}</em>}
